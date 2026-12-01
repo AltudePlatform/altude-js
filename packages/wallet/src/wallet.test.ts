@@ -2727,7 +2727,7 @@ describe('AltudeWallet', () => {
     expect(wallet.state.status).toBe('disconnected')
   })
 
-  it('does not restore a retained token while its sign-out is in flight', async () => {
+  it('blocks local custody while sign-out revocation is in flight', async () => {
     const revoke = deferred<Response>()
     fetchMock.mockResolvedValueOnce(jsonResponse({
       success: true, sessionToken: 'session-token', user: { id: 'signout-in-progress' },
@@ -2739,6 +2739,10 @@ describe('AltudeWallet', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
     await expect(wallet.restoreSession()).rejects.toMatchObject({ code: 'SESSION' })
+    await expect(wallet.unlock()).rejects.toMatchObject({ code: 'SESSION' })
+    await expect(wallet.signMessage(new Uint8Array([1]))).rejects.toMatchObject({
+      code: 'SESSION',
+    })
     expect(fetchMock).toHaveBeenCalledTimes(2)
     revoke.resolve(jsonResponse({ success: true }))
     await signingOut

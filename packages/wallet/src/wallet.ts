@@ -946,14 +946,32 @@ export class AltudeWallet {
 
   async unlockWithPasskey(): Promise<WalletState> {
     const active = this.#requireEmbeddedActive()
+    const generation = this.#lifecycleGeneration
     await this.#vault.unlockWithPasskey(active.identityKey)
+    if (
+      this.#signOutInProgress ||
+      generation !== this.#lifecycleGeneration ||
+      active !== this.#active
+    ) {
+      this.#vault.lock(active.identityKey)
+      throw new AltudeWalletError('SESSION', 'The wallet changed before it could be unlocked.')
+    }
     this.#emit({ type: 'state', state: this.state })
     return this.state
   }
 
   async unlock(): Promise<WalletState> {
     const active = this.#requireEmbeddedActive()
+    const generation = this.#lifecycleGeneration
     await this.#vault.unlock(active.identityKey)
+    if (
+      this.#signOutInProgress ||
+      generation !== this.#lifecycleGeneration ||
+      active !== this.#active
+    ) {
+      this.#vault.lock(active.identityKey)
+      throw new AltudeWalletError('SESSION', 'The wallet changed before it could be unlocked.')
+    }
     this.#emit({ type: 'state', state: this.state })
     return this.state
   }
@@ -1381,6 +1399,8 @@ export class AltudeWallet {
   }
 
   #requireActive(): ActiveWallet {
+    if (this.#signOutInProgress)
+      throw new AltudeWalletError('SESSION', 'Wait for sign-out to finish before using the wallet.')
     if (!this.#active)
       throw new AltudeWalletError('SESSION', 'Connect a wallet before using this operation.')
     return this.#active
