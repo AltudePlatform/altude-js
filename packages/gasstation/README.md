@@ -72,12 +72,14 @@ const accountResult = await gasStation.createAccount({
 
 For `send` and `AltudeHttpClient.sendTransaction`, the SDK submits the
 canonical `SignedTransaction` payload only once. A response that the API
-contract identifies as a pre-processing rejection (unauthorized request or the
-explicit `Invalid transaction request.` response) throws `RELAY_ERROR`. A lost,
-invalid, or other non-success response throws `RELAY_SUBMISSION_UNCERTAIN`
+contract identifies as a pre-processing rejection (unauthorized request,
+explicit invalid request, structural validation failure, or rent protection
+block) throws `RELAY_ERROR`. A lost, invalid, or other non-success response
+throws `RELAY_SUBMISSION_UNCERTAIN`
 because the transaction may have been submitted. Check its status on the
 intended network before deciding whether to submit again; do not retry
-automatically.
+automatically. A successful relay acknowledgment requires `Status: "Queued"`
+and a non-empty signature; a malformed success response is uncertain.
 
 ## What's included
 

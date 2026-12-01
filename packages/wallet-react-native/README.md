@@ -147,6 +147,8 @@ invalid, and other non-success responses use `RELAY_SUBMISSION_UNCERTAIN`.
 Check transaction status on the approved network before deciding whether to
 submit again; do not retry automatically. The uncertain error does not mean
 that multiple on-chain executions occurred.
+After dispatch, lock or sign-out still invalidates the signer but does not hide
+the relay result from the caller.
 
 ## Coordinated wallet-access contract
 

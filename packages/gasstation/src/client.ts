@@ -70,6 +70,29 @@ export interface SendTransactionResponse {
   message?: string
 }
 
+function isPreProcessingRelayRejection(status: number, text: string): boolean {
+  if (status === 401) return true
+  if (status === 400 &&
+    (text.trim() === 'Invalid transaction request.' ||
+      text.trim() === JSON.stringify('Invalid transaction request.'))) return true
+
+  let value: unknown
+  try {
+    value = JSON.parse(text) as unknown
+  } catch {
+    return false
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const body = value as Record<string, unknown>
+  if (status === 429) return body.error === 'rent_protection_blocked'
+  return status === 400 &&
+    body.IsValid === false &&
+    body.Status === 'Invalid' &&
+    body.Signature === '' &&
+    body.Message === 'Transaction failed structural validation. See errors for details.' &&
+    Array.isArray(body.Errors)
+}
+
 export interface BatchTransactionOptions {
   /** Base64-encoded signed transaction batch */
   signedTransaction: string
@@ -1036,11 +1059,7 @@ export class AltudeHttpClient {
 
         if (!response.ok) {
           const text = await response.text()
-          const isPreProcessingRejection =
-            response.status === 401 ||
-            (response.status === 400 &&
-              (text.trim() === 'Invalid transaction request.' ||
-                text.trim() === JSON.stringify('Invalid transaction request.')))
+          const isPreProcessingRejection = isPreProcessingRelayRejection(response.status, text)
           const isAuthError = response.status === 401 || response.status === 403
           if (!singleRelaySubmission && !this.isMockMode && !isConfigEndpoint && isAuthError && !hasRefreshedConfigAfterAuthError) {
             hasRefreshedConfigAfterAuthError = true
@@ -1069,8 +1088,11 @@ export class AltudeHttpClient {
             throw new Error('Invalid relay response.')
           }
           const relayResult = result as Record<string, unknown>
-          if (![relayResult.Signature, relayResult.signature, relayResult.Status, relayResult.status]
-            .some((value) => typeof value === 'string')) {
+          const signature = relayResult.Signature ?? relayResult.signature
+          const status = relayResult.Status ?? relayResult.status
+          if (typeof signature !== 'string' || !signature.trim() ||
+            status !== 'Queued' ||
+            relayResult.IsValid === false || relayResult.isValid === false) {
             throw new Error('Invalid relay response.')
           }
         }

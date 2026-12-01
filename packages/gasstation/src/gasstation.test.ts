@@ -719,7 +719,7 @@ describe('AltudeHttpClient — live mode', () => {
           TokenExpiration: '2099-01-01T00:00:00Z',
         }),
       )
-      .mockResolvedValueOnce(jsonResponse({ Signature: 'TxSig123', Status: 'Success', Message: '' }))
+      .mockResolvedValueOnce(jsonResponse({ Signature: 'TxSig123', Status: 'Queued', Message: '' }))
 
     const client = new AltudeHttpClient('test-key', 'https://api.altude.so', 'devnet')
     const result = await client.sendTransaction({ transaction: 'base64tx==' })

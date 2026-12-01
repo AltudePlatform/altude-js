@@ -176,7 +176,7 @@ export class AltudeNativeWallet {
       },
     }
     // Gas Station owns fresh blockhash, configured RPC/JWT and fee-payer selection.
-    const result = await this.#station.send({
+    return this.#station.send({
       toAddress: snapshot.recipient,
       amount: snapshot.amount,
       ...(snapshot.kind === 'spl-transfer' ? { token: snapshot.mint } : {}),
@@ -188,8 +188,6 @@ export class AltudeNativeWallet {
         this.#assertCurrent(generation)
       },
     })
-    this.#assertCurrent(generation)
-    return result
   }
 
   async #connect(restore: boolean): Promise<NativeWalletState> {

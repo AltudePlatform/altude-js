@@ -810,7 +810,7 @@ describe('AltudeNativeWallet', () => {
           if (typeof init?.body !== 'string') throw new Error('Expected relay body.')
           signedTransaction = (JSON.parse(init.body) as { SignedTransaction: string })
             .SignedTransaction
-          return Promise.resolve(new Response(JSON.stringify({ Signature: 'relayed' })))
+          return Promise.resolve(new Response(JSON.stringify({ Signature: 'relayed', Status: 'Queued' })))
         }
         throw new Error(`Unexpected request: ${input}`)
       }),
@@ -884,6 +884,52 @@ describe('AltudeNativeWallet', () => {
     expect(configCount).toBe(3)
     expect(relayCount).toBe(0)
   })
+
+  it.each(['lock', 'signOut'] as const)(
+    'returns the real relay outcome if %s happens after dispatch',
+    async (action) => {
+      const { wallet } = makeWallet()
+      await wallet.connect()
+      let relayCount = 0
+      let releaseResponse: ((response: Response) => void) | undefined
+      let signalDispatch: (() => void) | undefined
+      const dispatched = new Promise<void>((resolve) => { signalDispatch = resolve })
+      const responsePending = new Promise<Response>((resolve) => { releaseResponse = resolve })
+      vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+        if (input.endsWith('/api/transaction/config')) return Promise.resolve(new Response(JSON.stringify({
+          FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
+          RpcUrl: 'https://rpc.example.test', Token: 'token', RpcEnvironment: 'devnet',
+          TokenExpiration: '2099-01-01T00:00:00Z',
+        })))
+        if (input.startsWith('https://rpc.example.test')) {
+          if (typeof init?.body !== 'string') throw new Error('Expected JSON RPC body.')
+          const request = JSON.parse(init.body) as { id: string | number }
+          return Promise.resolve(new Response(JSON.stringify({
+            jsonrpc: '2.0', id: request.id, result: {
+              context: { slot: 1 },
+              value: { blockhash: 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N', lastValidBlockHeight: 100 },
+            },
+          })))
+        }
+        if (input.endsWith('/api/Transaction/send')) {
+          relayCount++
+          signalDispatch?.()
+          return responsePending
+        }
+        throw new Error(`Unexpected request: ${input}`)
+      }))
+      const transfer = wallet.sendTransfer({
+        kind: 'sol-transfer', recipient: 'So11111111111111111111111111111111111111112', amount: 1,
+      }, () => true)
+      await dispatched
+      if (action === 'lock') wallet.lock()
+      else await wallet.signOut()
+      expect(wallet.state.status).toBe(action === 'lock' ? 'locked' : 'disconnected')
+      releaseResponse?.(new Response(JSON.stringify({ Signature: 'relayed', Status: 'Queued' })))
+      await expect(transfer).resolves.toMatchObject({ Signature: 'relayed' })
+      expect(relayCount).toBe(1)
+    },
+  )
 
   it('rejects wrong server app or user bindings before exposing a signer', async () => {
     const { wallet, server, keys } = makeWallet()

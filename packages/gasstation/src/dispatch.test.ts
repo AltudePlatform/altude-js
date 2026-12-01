@@ -23,7 +23,7 @@ describe('approved transfer dispatch', () => {
       }))
       if (!url.endsWith('/api/Transaction/send')) throw new Error(`Unexpected request: ${url}`)
       relays++
-      return Promise.resolve(response({ Signature: 'success', Status: 'Success' }))
+      return Promise.resolve(response({ Signature: 'success', Status: 'Queued' }))
     }))
     await expect(client.sendTransaction({
       transaction: 'signed', expectedNetwork: 'mainnet-beta', beforeDispatch,
@@ -36,6 +36,7 @@ describe('approved transfer dispatch', () => {
     { name: 'response-lost', kind: 'lost', status: undefined },
     { name: 'unclassified-forbidden', kind: 'http', status: 403 },
     { name: 'bad-request-after-processing', kind: 'http', status: 400 },
+    { name: 'unrelated-rate-limit', kind: 'http', status: 429 },
     { name: 'server-error', kind: 'http', status: 500 },
     { name: 'invalid-json', kind: 'invalid-json', status: undefined },
     { name: 'invalid-response', kind: 'invalid-response', status: undefined },
@@ -72,6 +73,34 @@ describe('approved transfer dispatch', () => {
       expect(relays).toBe(1)
       expect(configCalls).toBe(2)
       expect(beforeDispatch).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
+    ['empty exception response', { Signature: '', Status: '', Message: 'RPC failure', IsValid: true, Errors: null }],
+    ['blank signature', { Signature: '  ', Status: 'Queued' }],
+    ['status without signature', { Status: 'Queued' }],
+    ['signature without status', { Signature: 'unexpected' }],
+    ['failed status with signature', { Signature: 'unexpected', Status: 'Failed' }],
+    ['invalid status with signature', { Signature: 'unexpected', Status: 'Invalid', IsValid: false }],
+  ] as const)(
+    'reports an invalid success acknowledgment as uncertain: %s',
+    async (_name, body) => {
+      const client = new AltudeHttpClient('key', 'https://api.example.test')
+      let relays = 0
+      vi.stubGlobal('fetch', vi.fn((url: string) => {
+        if (url.endsWith('/api/transaction/config')) return Promise.resolve(response({
+          FeePayer: 'fee', RpcUrl: 'https://rpc.example.test', Token: 'token',
+          RpcEnvironment: 'devnet', TokenExpiration: '2099-01-01T00:00:00Z',
+        }))
+        if (!url.endsWith('/api/Transaction/send')) throw new Error(`Unexpected request: ${url}`)
+        relays++
+        return Promise.resolve(response(body))
+      }))
+      await expect(client.sendTransaction({ transaction: 'signed' })).rejects.toMatchObject({
+        code: 'RELAY_SUBMISSION_UNCERTAIN',
+      })
+      expect(relays).toBe(1)
     },
   )
 
@@ -117,6 +146,39 @@ describe('approved transfer dispatch', () => {
     await expectPreProcessingRejection(400, 'Invalid transaction request.')
   })
 
+  it('classifies API structural validation failure without resubmitting', async () => {
+    await expectPreProcessingRejection(400, {
+      Signature: '', Status: 'Invalid', IsValid: false,
+      Message: 'Transaction failed structural validation. See errors for details.',
+      Errors: [{ Code: 'missing_blockhash', Message: 'Missing blockhash', Field: 'message.recentBlockhash' }],
+    })
+  })
+
+  it('classifies rent protection rejection without resubmitting', async () => {
+    await expectPreProcessingRejection(429, {
+      error: 'rent_protection_blocked', ownerPublicKey: 'owner', mintPublicKey: 'mint',
+      message: 'Rent protection blocked the transaction.',
+    })
+  })
+
+  it('does not classify a partial validation failure as a proven rejection', async () => {
+    const client = new AltudeHttpClient('key', 'https://api.example.test')
+    let relays = 0
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/api/transaction/config')) return Promise.resolve(response({
+        FeePayer: 'fee', RpcUrl: 'https://rpc.example.test', Token: 'token',
+        RpcEnvironment: 'devnet', TokenExpiration: '2099-01-01T00:00:00Z',
+      }))
+      if (!url.endsWith('/api/Transaction/send')) throw new Error(`Unexpected request: ${url}`)
+      relays++
+      return Promise.resolve(response({ IsValid: false, Status: 'Invalid' }, 400))
+    }))
+    await expect(client.sendTransaction({ transaction: 'signed' })).rejects.toMatchObject({
+      code: 'RELAY_SUBMISSION_UNCERTAIN',
+    })
+    expect(relays).toBe(1)
+  })
+
   it('rejects a network change before dispatch', async () => {
     const client = new AltudeHttpClient('key', 'https://api.example.test')
     let configCalls = 0
@@ -152,7 +214,7 @@ describe('approved transfer dispatch', () => {
         }))
       }
       relays++
-      return Promise.resolve(response({ Signature: 'success' }))
+      return Promise.resolve(response({ Signature: 'success', Status: 'Queued' }))
     }))
     await expect(client.sendTransaction({ transaction: 'signed', expectedNetwork: 'devnet' }))
       .resolves.toMatchObject({ Signature: 'success' })
