@@ -142,10 +142,11 @@ signer and stale completions. Gas Station builds and relays using Altude's
 existing transaction configuration, fresh blockhash and configured fee payer;
 the wallet does not introduce a public RPC fallback or retry ambiguous relay
 submission. Cancellation cannot retract a transaction already relayed.
-If the relay response is lost, invalid, or reports an error, Gas Station throws
-`AltudeError` with code `RELAY_SUBMISSION_UNCERTAIN`. Check transaction status
-on the approved network before deciding whether to submit again; do not retry
-automatically. The error does not mean that multiple on-chain executions occurred.
+Gas Station reports API-proven pre-processing rejections as `RELAY_ERROR`; lost,
+invalid, and other non-success responses use `RELAY_SUBMISSION_UNCERTAIN`.
+Check transaction status on the approved network before deciding whether to
+submit again; do not retry automatically. The uncertain error does not mean
+that multiple on-chain executions occurred.
 
 ## Coordinated wallet-access contract
 

@@ -1026,6 +1026,7 @@ export class AltudeHttpClient {
     for (let attempt = 0; attempt < retries; attempt++) {
       if (prepareDispatch) await prepareDispatch()
       beforeDispatch?.()
+      let isProvenPreProcessingRejection = false
       try {
         const response = await fetch(url, {
           method,
@@ -1035,11 +1036,25 @@ export class AltudeHttpClient {
 
         if (!response.ok) {
           const text = await response.text()
+          const isPreProcessingRejection =
+            response.status === 401 ||
+            (response.status === 400 &&
+              (text.trim() === 'Invalid transaction request.' ||
+                text.trim() === JSON.stringify('Invalid transaction request.')))
           const isAuthError = response.status === 401 || response.status === 403
           if (!singleRelaySubmission && !this.isMockMode && !isConfigEndpoint && isAuthError && !hasRefreshedConfigAfterAuthError) {
             hasRefreshedConfigAfterAuthError = true
             await this.getConfig(true)
             continue
+          }
+
+          if (singleRelaySubmission && isPreProcessingRejection) {
+            isProvenPreProcessingRejection = true
+            throw new AltudeError({
+              code: 'RELAY_ERROR',
+              message: `Altude relay rejected the transaction before processing with ${response.status.toString()}: ${text}`,
+              remediation: 'Correct the rejected request or API authorization before submitting again.',
+            })
           }
 
           throw new AltudeError({
@@ -1062,6 +1077,7 @@ export class AltudeHttpClient {
         return result as T
       } catch (err) {
         if (singleRelaySubmission) {
+          if (isProvenPreProcessingRejection && err instanceof AltudeError) throw err
           throw new AltudeError({
             code: 'RELAY_SUBMISSION_UNCERTAIN',
             message: 'The relay submission outcome is uncertain; the transaction may have been submitted.',

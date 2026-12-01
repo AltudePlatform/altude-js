@@ -3,4 +3,6 @@
 "@altude/gasstation": patch
 ---
 
-Avoid automatic transaction resubmission when the relay outcome is uncertain.
+Classify only API-proven pre-processing rejections as `RELAY_ERROR`; ambiguous
+relay outcomes remain `RELAY_SUBMISSION_UNCERTAIN`. Neither outcome triggers
+automatic resubmission.

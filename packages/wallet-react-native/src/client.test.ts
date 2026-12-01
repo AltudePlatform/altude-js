@@ -206,31 +206,80 @@ describe('NativeWalletClient', () => {
     expect(browser.openAuthSession).not.toHaveBeenCalled()
   })
 
-  it('does not exchange callbacks with the wrong state, scheme, or duplicate parameters', async () => {
-    for (const callback of [
-      'so.altude.wallet.tn17.a42://callback?code=broker-code&state=wrong',
-      'so.altude.wallet.other://callback?code=broker-code&state=expected',
-      'so.altude.wallet.tn17.a42://callback?code=one&code=two&state=expected',
-    ]) {
+  it.each([
+    ['wrong state', '{redirect}?code=broker-code&state=wrong'],
+    ['wrong scheme', 'so.altude.wallet.other://callback?code=broker-code&state={state}'],
+    ['duplicate parameters', '{redirect}?code=one&code=two&state={state}'],
+    ['malformed encoding', '{redirect}?code=%ZZ&state={state}'],
+    ['malformed parameter', '{redirect}?code&state={state}'],
+    ['unknown parameter', '{redirect}?code=broker-code&state={state}&issuer=https%3A%2F%2Fevil.test'],
+    ['wrong callback host', '{scheme}://attacker?code=broker-code&state={state}'],
+    ['wrong callback path', '{redirect}/extra?code=broker-code&state={state}'],
+    ['callback fragment', '{redirect}?code=broker-code&state={state}#access_token=unexpected'],
+  ] as const)(
+    'rejects %s callbacks before token redemption',
+    async (_name, template) => {
       const fetcher: typeof fetch = vi.fn<typeof fetch>((input) =>
-        Promise.resolve(
-          requestUrl(input).endsWith('/config') ? response(brokerConfig) : response(accessResponse),
-        ),
+        Promise.resolve(requestUrl(input).endsWith('/config') ? response(brokerConfig) : response(accessResponse)),
       )
       const client = new NativeWalletClient({
         apiKey: 'client-safe-key',
         apiBaseUrl: 'https://api.altude.so',
         browser: {
-          openAuthSession: () => Promise.resolve({ type: 'success', url: callback }),
+          openAuthSession: (authorizationUrl, redirectUrl) => {
+            const state = new URL(authorizationUrl).searchParams.get('state') ?? ''
+            const callback = template
+              .replace('{redirect}', redirectUrl)
+              .replace('{scheme}', brokerConfig.NativeScheme)
+              .replace('{state}', encodeURIComponent(state))
+            return Promise.resolve({ type: 'success', url: callback })
+          },
         },
         refreshTokenStore: makeStore(),
         randomBytes: () => new Uint8Array(32).fill(1),
         fetch: fetcher,
       })
-      await expect(client.signIn()).rejects.toBeInstanceOf(NativeWalletError)
-      expect(fetcher).toHaveBeenCalledTimes(1)
-    }
-  })
+
+      await expect(client.signIn()).rejects.toMatchObject({
+        name: 'NativeWalletError',
+        code: 'AUTHENTICATION',
+      })
+      expect(vi.mocked(fetcher).mock.calls.filter(([input]) => requestUrl(input).endsWith('/token'))).toHaveLength(0)
+    },
+  )
+
+  it.each([
+    ['replayed code', 'invalid_code'],
+    ['expired code', 'invalid_code'],
+    ['verifier mismatch', 'invalid_code'],
+    ['app mismatch', 'invalid_grant'],
+  ] as const)(
+    'does not retry redemption or persist a session when the broker rejects a %s',
+    async (_scenario, apiError) => {
+      const store = makeStore()
+      const persistRefreshToken = vi.spyOn(store, 'set')
+      const persistAppAssociation = vi.spyOn(store, 'setAppId')
+      const fetcher: typeof fetch = vi.fn<typeof fetch>((input) => {
+        const url = requestUrl(input)
+        if (url.endsWith('/config')) return Promise.resolve(response(brokerConfig))
+        if (url.endsWith('/token')) return Promise.resolve(response({ Error: apiError }, 401))
+        return Promise.resolve(response(accessResponse))
+      })
+      const { client } = makeClient({ fetch: fetcher, store })
+
+      await expect(client.signIn()).rejects.toMatchObject({
+        name: 'NativeWalletError',
+        code: 'API',
+        status: 401,
+      })
+      await expect(client.getAccessToken()).resolves.toBeNull()
+      expect(store.value).toBeNull()
+      expect(persistRefreshToken).not.toHaveBeenCalled()
+      expect(persistAppAssociation).not.toHaveBeenCalled()
+      expect(vi.mocked(fetcher).mock.calls.filter(([input]) => requestUrl(input).endsWith('/token'))).toHaveLength(1)
+      expect(vi.mocked(fetcher).mock.calls.some(([input]) => requestUrl(input).endsWith('/native-wallet/wallet'))).toBe(false)
+    },
+  )
 
   it('surfaces browser cancellation and makes no token request', async () => {
     const fetcher: typeof fetch = vi.fn<typeof fetch>(() => Promise.resolve(response(brokerConfig)))

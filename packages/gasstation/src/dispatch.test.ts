@@ -32,9 +32,16 @@ describe('approved transfer dispatch', () => {
     expect(relays).toBe(1)
   })
 
-  it.each(['response-lost', 'auth-error', 'bad-request', 'server-error', 'invalid-json', 'invalid-response'] as const)(
-    'does not resubmit when relay outcome is uncertain: %s',
-    async (failure) => {
+  it.each([
+    { name: 'response-lost', kind: 'lost', status: undefined },
+    { name: 'unclassified-forbidden', kind: 'http', status: 403 },
+    { name: 'bad-request-after-processing', kind: 'http', status: 400 },
+    { name: 'server-error', kind: 'http', status: 500 },
+    { name: 'invalid-json', kind: 'invalid-json', status: undefined },
+    { name: 'invalid-response', kind: 'invalid-response', status: undefined },
+  ] as const)(
+    'does not resubmit when relay outcome is uncertain: $name',
+    async ({ kind, status }) => {
       const client = new AltudeHttpClient('key', 'https://api.example.test')
       let relays = 0
       let configCalls = 0
@@ -50,10 +57,10 @@ describe('approved transfer dispatch', () => {
         if (!url.endsWith('/api/Transaction/send')) throw new Error(`Unexpected request: ${url}`)
         relays++
         expect(init?.body).toBe(JSON.stringify({ SignedTransaction: 'signed' }))
-        if (failure === 'response-lost') return Promise.reject(new Error('Response lost after acceptance'))
-        if (failure === 'invalid-json') return Promise.resolve(new Response('not json'))
-        if (failure === 'invalid-response') return Promise.resolve(response({}))
-        return Promise.resolve(response({ Error: 'failure' }, failure === 'auth-error' ? 401 : failure === 'bad-request' ? 400 : 500))
+        if (kind === 'lost') return Promise.reject(new Error('Response lost after acceptance'))
+        if (kind === 'invalid-json') return Promise.resolve(new Response('not json'))
+        if (kind === 'invalid-response') return Promise.resolve(response({}))
+        return Promise.resolve(response({ Error: 'failure' }, status))
       }))
       await expect(client.sendTransaction({
         transaction: 'signed', expectedNetwork: 'devnet', beforeDispatch,
@@ -67,6 +74,48 @@ describe('approved transfer dispatch', () => {
       expect(beforeDispatch).toHaveBeenCalledOnce()
     },
   )
+
+  async function expectPreProcessingRejection(status: number, body: unknown): Promise<void> {
+    const client = new AltudeHttpClient('key', 'https://api.example.test')
+    let relays = 0
+    let configCalls = 0
+    const beforeDispatch = vi.fn()
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/transaction/config')) {
+        configCalls++
+        return Promise.resolve(response({
+          FeePayer: 'fee', RpcUrl: 'https://rpc.example.test', Token: 'token',
+          RpcEnvironment: 'devnet', TokenExpiration: '2099-01-01T00:00:00Z',
+        }))
+      }
+      if (!url.endsWith('/api/Transaction/send')) throw new Error(`Unexpected request: ${url}`)
+      relays++
+      expect(init?.body).toBe(JSON.stringify({ SignedTransaction: 'signed' }))
+      return Promise.resolve(response(body, status))
+    }))
+    const rejection = await client.sendTransaction({
+      transaction: 'signed', expectedNetwork: 'devnet', beforeDispatch,
+    }).then(
+      () => { throw new Error('Expected the relay to reject the request.') },
+      (error: unknown) => error,
+    )
+    expect(rejection).toBeInstanceOf(AltudeError)
+    if (!(rejection instanceof AltudeError)) throw new Error('Expected a typed relay error.')
+    expect(rejection.code).toBe('RELAY_ERROR')
+    expect(rejection.message).toContain('rejected the transaction before processing')
+    expect(rejection.remediation).toContain('Correct the rejected request')
+    expect(relays).toBe(1)
+    expect(configCalls).toBe(2)
+    expect(beforeDispatch).toHaveBeenCalledOnce()
+  }
+
+  it('classifies API authorization rejection without resubmitting', async () => {
+    await expectPreProcessingRejection(401, { error: 'API key or valid access code is required.' })
+  })
+
+  it('classifies the explicit invalid-request response without resubmitting', async () => {
+    await expectPreProcessingRejection(400, 'Invalid transaction request.')
+  })
 
   it('rejects a network change before dispatch', async () => {
     const client = new AltudeHttpClient('key', 'https://api.example.test')
