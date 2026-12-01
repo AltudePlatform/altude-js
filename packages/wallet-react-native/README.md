@@ -133,9 +133,10 @@ tracked in [#79](https://github.com/AltudePlatform/altude-js/issues/79).
 An identity credential cannot reconstruct a Solana key. Device storage protection
 is not a passkey authentication or cross-device recovery claim.
 
-Transfers snapshot and freeze the recipient, amount, mint and authoritative network before local
-approval. The approval UI must display the network. The SDK rechecks the approved
-network and cancellation immediately before relay dispatch.
+Transfers snapshot and freeze the recipient, amount, mint and configured network
+label before local approval. The approval UI must display the network. The SDK
+rechecks the approved network label and cancellation immediately before relay
+dispatch.
 Session validity is checked before approval and again before signing.
 Account switching, lock, expiry, refresh failure, or revocation invalidate the
 signer and stale completions. Gas Station builds and relays using Altude's
@@ -149,6 +150,22 @@ submit again; do not retry automatically. The uncertain error does not mean
 that multiple on-chain executions occurred.
 After dispatch, lock or sign-out still invalidates the signer but does not hide
 the relay result from the caller.
+
+Stable cluster binding is not supported by the current transaction-config and
+relay wire contracts. At API commit
+[`9d1e80e`](https://github.com/AltudePlatform/Altude-Platform-API/commit/9d1e80e6c7e586bbc9935bc0d9f930b172f9ca1b),
+the [config response](https://github.com/AltudePlatform/Altude-Platform-API/blob/9d1e80e6c7e586bbc9935bc0d9f930b172f9ca1b/AltudePlatformAPI/AltudePlatformAPI/ViewModels/Response/Transaction/GetConfigResponse.cs)
+exposes `RpcEnvironment`, and the
+[relay request](https://github.com/AltudePlatform/Altude-Platform-API/blob/9d1e80e6c7e586bbc9935bc0d9f930b172f9ca1b/AltudePlatformAPI/AltudePlatformAPI/ViewModels/Request/Transaction/TransactionRequestBase.cs)
+accepts only `{ SignedTransaction }`. Therefore `expectedNetwork` checks only
+the network label. It cannot distinguish configured clusters with the same
+label or detect an API-key reassignment at relay acceptance. This SDK does not
+invent a cluster-ID request field or claim server-side protection. This remains
+a release blocker until a coordinated API/Gas Station contract returns a stable
+cluster ID, carries the approved ID through signing and every relay request,
+and rejects a mismatch against the API-key-bound cluster before acceptance
+without rerouting. Acceptance must cover same-label custom clusters and
+API-key reassignment at the relay boundary.
 
 ## Coordinated wallet-access contract
 
