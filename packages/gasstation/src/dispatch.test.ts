@@ -34,6 +34,7 @@ describe('real facade and HTTP relay dispatch constraints', () => {
       let accepted = false
       let relayPosts = 0
       const beforeDispatch = vi.fn()
+      const onDispatch = vi.fn()
       const fetch = vi.fn((url: string, init?: RequestInit): Promise<Response> => {
         if (url.endsWith('/api/transaction/config')) {
           return Promise.resolve(response({
@@ -57,11 +58,13 @@ describe('real facade and HTTP relay dispatch constraints', () => {
           ? client.sendTransaction({
               transaction: 'synthetic-base64',
               beforeDispatch,
+              onDispatch,
               expectedNetwork: 'devnet',
             })
           : client.createAccount({
               signedTransaction: 'synthetic-base64',
               beforeDispatch,
+              onDispatch,
               expectedNetwork: 'devnet',
             })
 
@@ -78,6 +81,7 @@ describe('real facade and HTTP relay dispatch constraints', () => {
       expect(accepted).toBe(true)
       expect(relayPosts).toBe(1)
       expect(beforeDispatch).toHaveBeenCalledOnce()
+      expect(onDispatch).toHaveBeenCalledOnce()
     },
   )
 
@@ -89,6 +93,7 @@ describe('real facade and HTTP relay dispatch constraints', () => {
       const beforeDispatch = vi.fn().mockImplementationOnce(() => {
         throw error
       })
+      const onDispatch = vi.fn()
       const fetch = vi.fn().mockResolvedValue(
         response({
           FeePayer: signerAddress,
@@ -104,17 +109,53 @@ describe('real facade and HTTP relay dispatch constraints', () => {
           ? client.sendTransaction({
               transaction: 'synthetic-base64',
               beforeDispatch,
+              onDispatch,
               expectedNetwork: 'devnet',
             })
           : client.createAccount({
               signedTransaction: 'synthetic-base64',
               beforeDispatch,
+              onDispatch,
               expectedNetwork: 'devnet',
             })
       await expect(pending).rejects.toBe(error)
       expect(beforeDispatch).toHaveBeenCalledOnce()
+      expect(onDispatch).not.toHaveBeenCalled()
       expect(fetch).toHaveBeenCalledOnce()
       expect(fetch.mock.calls[0]?.[0]).toContain('/api/transaction/config')
+    },
+  )
+
+  it.each(['transfer', 'provisioning'] as const)(
+    'distinguishes explicit %s validation rejection from ambiguous failure',
+    async (operation) => {
+      const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
+      let nextResponse = response({
+        IsValid: false,
+        Status: 'Invalid',
+        Message: 'Transaction failed structural validation. See errors for details.',
+      }, 400)
+      const fetch = vi.fn((url: string) => Promise.resolve(
+        url.endsWith('/api/transaction/config')
+          ? response({
+              FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test',
+              Token: 'synthetic-token', RpcEnvironment: 'devnet',
+              TokenExpiration: '2099-01-01T00:00:00Z',
+            })
+          : nextResponse,
+      ))
+      vi.stubGlobal('fetch', fetch)
+      const submit = () => operation === 'transfer'
+        ? client.sendTransaction({ transaction: 'synthetic-base64', expectedNetwork: 'devnet' })
+        : client.createAccount({ signedTransaction: 'synthetic-base64', expectedNetwork: 'devnet' })
+      await expect(submit()).rejects.toMatchObject({ code: 'RELAY_ERROR' })
+      nextResponse = response({ error: 'rent_protection_blocked' }, 429)
+      await expect(submit()).rejects.toMatchObject({ code: 'RELAY_ERROR' })
+      nextResponse = response({ message: 'Unexpected failure' }, 400)
+      await expect(submit()).rejects.toMatchObject({ code: 'RELAY_SUBMISSION_UNCERTAIN' })
+      nextResponse = response({ error: 'other_rate_limit' }, 429)
+      await expect(submit()).rejects.toMatchObject({ code: 'RELAY_SUBMISSION_UNCERTAIN' })
+      expect(fetch.mock.calls.filter(([url]) => !url.endsWith('/api/transaction/config'))).toHaveLength(4)
     },
   )
 

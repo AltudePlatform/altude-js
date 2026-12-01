@@ -13,6 +13,7 @@ export type WalletErrorCode =
   | 'PASSKEY_CANCELLED'
   | 'INVALID_INPUT'
   | 'TRANSACTION'
+  | 'RELAY_SUBMISSION_UNCERTAIN'
 
 export class AltudeWalletError extends Error {
   readonly code: WalletErrorCode

@@ -330,7 +330,16 @@ bearer tokens across page loads. Supply a `SessionTokenStore` implementation to
 enable restoration, then call `restoreSession()`. The included
 `BrowserSessionTokenStore` uses `sessionStorage` for convenience and is
 accessible to same-origin JavaScript; use an application-appropriate store for
-your threat model.
+your threat model. Restoring an already locked wallet does not unlock it; call
+`unlock()` or `unlockWithPasskey()` explicitly.
+Custom `WalletStore` implementations must return every matching record from
+`getAllByServerUserId`; legacy restoration uses the registered address to select
+the key and rejects ambiguous addressless sessions.
+
+The provided browser token store does not yet scope its default key by API
+deployment or application. Use distinct storage keys for each deployment and
+application. After failed sign-out, retry on the same wallet instance before
+recreating it; revocation-only state is not yet persisted across instances.
 
 ## Transactions and data
 
@@ -355,12 +364,12 @@ closed rather than falling back to a public RPC or guessed cluster.
 
 Approval claims the request immediately; concurrent `approveTransaction(id)`
 calls reject with a `TRANSACTION` error rather than submit another transfer.
-Requests stay cancellable while submitting. Locking an embedded wallet, changing
-identity, signing out, or rejecting the request cancels its pending result,
-prevents HTTP submission or retry after cancellation (including during a final
-config refresh), and prevents a late relay response from reporting completion.
-Cancellation cannot retract a transfer
-already sent to the relay; check its status before requesting another transfer.
+Locking an embedded wallet, changing identity, signing out, or rejecting the
+request prevents a future HTTP submission or retry, including during a final
+config refresh. Before dispatch, the request reports cancellation. Once
+dispatched, it instead reports the relay outcome or an uncertain submission;
+cancellation cannot retract a transfer already sent to the relay. Check its
+status before requesting another transfer.
 Embedded-wallet lock also invalidates transfer/provisioning preparation before
 confirmation; unlocking again does not revive cancelled work. External-wallet
 `lock()` remains a no-op and does not cancel external transfers.
@@ -368,12 +377,15 @@ confirmation; unlocking again does not revive cancelled work. External-wallet
 `createAccount(tokens?, signal?)` now **requests** provisioning; it does not immediately
 submit. Headless consumers must handle `provisioning:confirmation`, display
 its frozen token list and network, then call `approveProvisioning(id)` or
-`rejectProvisioning(id)`. The returned promise settles only after that decision
+`rejectProvisioning(id)`. When no tokens are specified, the list contains the
+default wrapped SOL mint that will be provisioned. The returned promise settles only after that decision
 and execution. Do not await it inside a UI busy wrapper that disables the
 confirmation controls. Duplicate approvals cannot submit twice; rejection,
 embedded-wallet lock, identity change and sign-out cancel pending work. A successful
 existing-account no-op returns `Status: 'Success'`,
 `Message: 'Account already exists'`, and an empty `Signature`, with no new relay submission.
+The API can also return `Status: 'Queued'` with a signature; this indicates
+submission, not on-chain confirmation.
 An optional `AbortSignal` also cancels preparation before a confirmation exists.
 The managed UI aborts that preparation on teardown and rejects unsubmitted
 confirmations, while leaving already submitting operations alone.

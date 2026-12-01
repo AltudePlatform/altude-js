@@ -66,6 +66,8 @@ export interface RelayDispatchConstraints {
   expectedNetwork?: SolanaNetwork
   /** Synchronous guard invoked after configuration awaits, immediately before each dispatch. */
   beforeDispatch?: () => void
+  /** Called synchronously immediately before a relay HTTP request is dispatched. */
+  onDispatch?: () => void
 }
 
 export interface SendTransactionOptions extends RelayDispatchConstraints {
@@ -398,6 +400,7 @@ export class AltudeHttpClient {
   async sendTransaction(options: SendTransactionOptions): Promise<SendTransactionResponse> {
     if (this.isMockMode) {
       options.beforeDispatch?.()
+      options.onDispatch?.()
       return { Signature: 'MockSignature' + Math.random().toString(36).slice(2), Status: 'Success', Message: '' }
     }
     await this.#ensureConfig()
@@ -437,6 +440,7 @@ export class AltudeHttpClient {
   async createAccount(options: CreateAccountOptions): Promise<CreateAccountResponse> {
     if (this.isMockMode) {
       options.beforeDispatch?.()
+      options.onDispatch?.()
       return { Signature: 'MockAccountSig' + Math.random().toString(36).slice(2), Status: 'Success', Message: '' }
     }
     await this.#ensureConfig()
@@ -1043,10 +1047,12 @@ export class AltudeHttpClient {
       }
       constraints?.beforeDispatch?.()
       try {
+        const requestBody = body !== undefined ? JSON.stringify(body) : undefined
+        constraints?.onDispatch?.()
         const response = await fetch(url, {
           method,
           headers,
-          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(requestBody !== undefined ? { body: requestBody } : {}),
         })
 
         if (!response.ok) {
@@ -1059,7 +1065,10 @@ export class AltudeHttpClient {
             continue
           }
 
-          const uncertainSubmission = constraints !== undefined && !isAuthError
+          const uncertainSubmission =
+            constraints !== undefined &&
+            !isAuthError &&
+            !isDefiniteRelayRejection(response.status, text)
           throw new AltudeError({
             code: uncertainSubmission ? 'RELAY_SUBMISSION_UNCERTAIN' : 'RELAY_ERROR',
             message: uncertainSubmission
@@ -1138,6 +1147,25 @@ export class AltudeHttpClient {
       TokenExpiration: null,
     }
   }
+}
+
+function isDefiniteRelayRejection(status: number, text: string): boolean {
+  if (status !== 400 && status !== 429) return false
+  let value: unknown
+  try {
+    value = JSON.parse(text) as unknown
+  } catch (error) {
+    if (error instanceof SyntaxError) return false
+    throw error
+  }
+  if (!value || typeof value !== 'object') return false
+  const body = value as Record<string, unknown>
+  if (status === 429) return body.error === 'rent_protection_blocked'
+  return (
+    (body.isValid ?? body.IsValid) === false &&
+    (body.status ?? body.Status) === 'Invalid' &&
+    (body.message ?? body.Message) === 'Transaction failed structural validation. See errors for details.'
+  )
 }
 
 function sleep(ms: number): Promise<void> {

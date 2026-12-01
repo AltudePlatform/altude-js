@@ -1,4 +1,4 @@
-import { AltudeGasStation } from '@altude/gasstation'
+import { AltudeGasStation, WRAPPED_SOL_MINT_ADDRESS } from '@altude/gasstation'
 import type {
   GetHistoryOptions,
   GetHistoryResponse,
@@ -58,6 +58,7 @@ interface PendingTransaction {
   providerId?: ExternalWalletProviderId
   address: string
   submitting: boolean
+  dispatched: boolean
   cancelled?: Error
   resolve: (result: WalletTransactionResult) => void
   reject: (error: Error) => void
@@ -69,6 +70,7 @@ interface PendingProvisioning {
   tokens: readonly string[]
   network: NonNullable<AltudeWalletConfig['network']>
   submitting: boolean
+  dispatched: boolean
   cancelled?: Error
   resolve: (result: Awaited<ReturnType<AltudeGasStation['createAccount']>>) => void
   reject: (error: Error) => void
@@ -96,6 +98,8 @@ export class AltudeWallet {
   #active: ActiveWallet | null = null
   #lifecycleGeneration = 0
   #lockGeneration = 0
+  #signOutRetryRequired = false
+  #signOutInProgress = false
   #sessionTokenQueue: Promise<void> = Promise.resolve()
 
   constructor(config: AltudeWalletConfig) {
@@ -143,6 +147,10 @@ export class AltudeWallet {
 
   get network(): NonNullable<AltudeWalletConfig['network']> {
     return this.#network
+  }
+
+  get needsSignOutRetry(): boolean {
+    return this.#signOutRetryRequired
   }
 
   /** Read the optional wallet UI settings returned by transaction config. */
@@ -196,6 +204,7 @@ export class AltudeWallet {
 
   /** Create a passkey-protected local wallet without authenticating an API session. */
   async createLocalWallet(): Promise<WalletState> {
+    this.#assertNoSignOutRetry()
     if (this.#active)
       throw new AltudeWalletError(
         'SESSION',
@@ -243,6 +252,7 @@ export class AltudeWallet {
   }
 
   async openLocalWallet(identityKey: string): Promise<WalletState> {
+    this.#assertNoSignOutRetry()
     if (!identityKey.startsWith('altude:local:v1:'))
       throw new AltudeWalletError('INVALID_INPUT', 'A local-only wallet handle is required.')
     if (this.#active)
@@ -334,6 +344,7 @@ export class AltudeWallet {
   }
 
   async startOtp(channel: OtpChannel, identifier: string): Promise<void> {
+    this.#assertNoSignOutRetry()
     if (typeof this.#auth.startOtp !== 'function')
       throw new AltudeWalletError(
         'AUTHENTICATION',
@@ -397,6 +408,7 @@ export class AltudeWallet {
   async #authenticateAndConnect(
     authenticate: () => Promise<WalletIdentityToken>,
   ): Promise<WalletState> {
+    this.#assertNoSignOutRetry()
     const generation = ++this.#lifecycleGeneration
     let identity: WalletIdentityToken
     try {
@@ -410,6 +422,7 @@ export class AltudeWallet {
   }
 
   async connect(identity: WalletIdentityToken): Promise<WalletState> {
+    this.#assertNoSignOutRetry()
     if (this.#active?.mode === 'external') {
       throw new AltudeWalletError(
         'SESSION',
@@ -732,6 +745,7 @@ export class AltudeWallet {
         'Retry sign-out to finish disconnecting the external wallet before reconnecting it.',
       )
     }
+    this.#assertNoSignOutRetry()
     if (this.#pendingExternalConnections.has(providerId)) {
       throw new AltudeWalletError(
         'SESSION',
@@ -806,9 +820,26 @@ export class AltudeWallet {
   }
 
   async restoreSession(): Promise<WalletState> {
+    this.#assertNoSignOutRetry()
+    if (this.#signOutInProgress)
+      throw new AltudeWalletError('SESSION', 'Wait for sign-out to finish before restoring a session.')
     const generation = ++this.#lifecycleGeneration
+    const lockGeneration = this.#lockGeneration
+    const lockedIdentity =
+      this.#active?.mode === 'embedded' && !this.#vault.isUnlocked(this.#active.identityKey)
+        ? this.#active.identityKey
+        : undefined
     const token = await this.#withSessionTokens(generation, () => this.#sessionTokens.get())
-    if (!this.#isCurrentLifecycle(generation) || !token) return this.state
+    if (!this.#isCurrentLifecycle(generation)) return this.state
+    if (!token) {
+      if (this.#active?.mode === 'embedded' && this.#active.session) {
+        this.#vault.lock(this.#active.identityKey)
+        this.#active = null
+        this.#cancelPendingTransactions('Wallet session is no longer available.')
+        this.#emit({ type: 'state', state: this.state })
+      }
+      return this.state
+    }
     let session: WalletSession | null
     try {
       session = await this.#api.getSession(token)
@@ -852,13 +883,7 @@ export class AltudeWallet {
               'This legacy session cannot restore a broker wallet. Restart sign-in after an explicit wallet-scope migration.',
             )
           }
-          record = await this.#vault.findByServerUserId(session.user.id)
-          if (record?.identityKey.startsWith('altude:browser:v1:')) {
-            throw new AltudeWalletError(
-              'WALLET_SCOPE_MIGRATION_REQUIRED',
-              'A legacy session cannot access an application-scoped broker wallet.',
-            )
-          }
+          record = await this.#vault.findByServerUserId(session.user.id, session.user.walletAddress)
         }
       } catch (error) {
         if (!this.#isCurrentLifecycle(generation)) return this.state
@@ -880,11 +905,19 @@ export class AltudeWallet {
       if (!this.#isCurrentLifecycle(generation)) return this.state
       restoringIdentity = record.identityKey
       this.#browserKeyGenerations.set(record.identityKey, generation)
-      if (record.protection === 'device-local') {
+      if (
+        record.protection === 'device-local' &&
+        lockedIdentity !== record.identityKey &&
+        lockGeneration === this.#lockGeneration
+      ) {
         try {
           await this.#vault.unlock(record.identityKey)
         } catch (error) {
           if (!this.#isCurrentLifecycle(generation)) return this.state
+          if (lockGeneration !== this.#lockGeneration) {
+            this.#vault.lock(record.identityKey)
+            return this.state
+          }
           throw error
         }
       }
@@ -892,6 +925,7 @@ export class AltudeWallet {
         this.#lockStaleIdentity(record.identityKey)
         return this.state
       }
+      if (lockGeneration !== this.#lockGeneration) this.#vault.lock(record.identityKey)
       this.#replaceActive({
         mode: 'embedded',
         identityKey: record.identityKey,
@@ -933,6 +967,17 @@ export class AltudeWallet {
   }
 
   async signOut(): Promise<void> {
+    if (this.#signOutInProgress)
+      throw new AltudeWalletError('SESSION', 'Sign-out is already in progress.')
+    this.#signOutInProgress = true
+    try {
+      await this.#performSignOut()
+    } finally {
+      this.#signOutInProgress = false
+    }
+  }
+
+  async #performSignOut(): Promise<void> {
     const generation = ++this.#lifecycleGeneration
     const active = this.#active
     const identityKey = active?.mode === 'embedded' ? active.identityKey : undefined
@@ -967,6 +1012,7 @@ export class AltudeWallet {
       }
     }
     if (this.#isCurrentLifecycle(generation)) {
+      this.#signOutRetryRequired = failed
       if (identityKey) this.#vault.lock(identityKey)
       this.#active = null
       this.#cancelPendingTransactions('Wallet signed out before transaction approval.')
@@ -1008,6 +1054,7 @@ export class AltudeWallet {
         ...(active.mode === 'external' ? { providerId: active.providerId } : {}),
         address: active.address,
         submitting: false,
+        dispatched: false,
         resolve,
         reject,
       })
@@ -1083,6 +1130,7 @@ export class AltudeWallet {
         beforeDispatch: () => {
           this.#assertNotCancelled(pending)
         },
+        onDispatch: () => { pending.dispatched = true },
         ...(pending.intent.network ? { expectedNetwork: pending.intent.network } : {}),
         sourceSigner: cancellableSigner,
         account: active.address,
@@ -1090,8 +1138,14 @@ export class AltudeWallet {
         amount: pending.intent.amount,
         ...(pending.intent.kind === 'spl-transfer' ? { token: pending.intent.mint } : {}),
       })
-      this.#assertNotCancelled(pending)
+      if (!pending.dispatched) this.#assertNotCancelled(pending)
       if (!response.Signature) {
+        if (pending.dispatched) {
+          throw new AltudeWalletError(
+            'RELAY_SUBMISSION_UNCERTAIN',
+            'The relay did not return a transaction signature. Check transaction status before submitting again.',
+          )
+        }
         throw new AltudeWalletError(
           'TRANSACTION',
           response.Message || 'The relay did not return a transaction signature.',
@@ -1106,9 +1160,9 @@ export class AltudeWallet {
       this.#emit({ type: 'transaction:complete', id, result })
       return result
     } catch (error) {
-      const normalized = pending.cancelled ?? asError(error)
+      const normalized = this.#submissionError(pending, error)
       pending.reject(normalized)
-      if (!pending.cancelled) this.#emit({ type: 'transaction:error', id, error: normalized })
+      if (!pending.cancelled || pending.dispatched) this.#emit({ type: 'transaction:error', id, error: normalized })
       throw normalized
     } finally {
       this.#pendingTransactions.delete(id)
@@ -1118,12 +1172,14 @@ export class AltudeWallet {
   rejectTransaction(id: string): void {
     const pending = this.#pendingTransactions.get(id)
     if (!pending) return
-    this.#pendingTransactions.delete(id)
-    pending.cancelled = new AltudeWalletError(
+    pending.cancelled = pending.cancelled ?? new AltudeWalletError(
       'TRANSACTION',
       'The wallet user rejected this transaction.',
     )
-    pending.reject(pending.cancelled)
+    if (!pending.dispatched) {
+      this.#pendingTransactions.delete(id)
+      pending.reject(pending.cancelled)
+    }
   }
 
   async createAccount(tokens: string[] = [], signal?: AbortSignal) {
@@ -1135,7 +1191,7 @@ export class AltudeWallet {
         throw new AltudeWalletError('TRANSACTION', 'Account provisioning was cancelled.')
     }
     assertNotAborted()
-    const snapshot = Object.freeze([...tokens])
+    const snapshot = Object.freeze(tokens.length ? [...tokens] : [WRAPPED_SOL_MINT_ADDRESS])
     for (const token of snapshot) assertSolanaAddress(token, 'Token mint')
     await this.#vault.getSigner(active.identityKey)
     const network = await this.#approvedNetwork()
@@ -1153,6 +1209,7 @@ export class AltudeWallet {
           tokens: snapshot,
           network,
           submitting: false,
+          dispatched: false,
           resolve,
           reject,
         })
@@ -1198,6 +1255,7 @@ export class AltudeWallet {
       check()
       const result = await this.#gasStation.createAccount({
         beforeDispatch: check,
+        onDispatch: () => { pending.dispatched = true },
         account: pending.address,
         tokens: [...pending.tokens],
         expectedNetwork: pending.network,
@@ -1215,11 +1273,18 @@ export class AltudeWallet {
           },
         },
       })
-      check()
+      if (!pending.dispatched) check()
+      const status = result.Status?.toLowerCase()
       if (
-        result.Status?.toLowerCase() !== 'success' ||
-        (!result.Signature && result.Message !== 'Account already exists')
+        (status !== 'success' && status !== 'queued') ||
+        (!result.Signature && (status !== 'success' || result.Message !== 'Account already exists'))
       ) {
+        if (pending.dispatched) {
+          throw new AltudeWalletError(
+            'RELAY_SUBMISSION_UNCERTAIN',
+            'The relay did not return a valid provisioning result. Check transaction status before submitting again.',
+          )
+        }
         throw new AltudeWalletError(
           'TRANSACTION',
           result.Message || 'Account provisioning did not succeed.',
@@ -1229,9 +1294,9 @@ export class AltudeWallet {
       this.#emit({ type: 'provisioning:complete', id, result })
       return result
     } catch (error) {
-      const normalized = pending.cancelled ?? asError(error)
+      const normalized = this.#submissionError(pending, error)
       pending.reject(normalized)
-      if (!pending.cancelled) this.#emit({ type: 'provisioning:error', id, error: normalized })
+      if (!pending.cancelled || pending.dispatched) this.#emit({ type: 'provisioning:error', id, error: normalized })
       throw normalized
     } finally {
       this.#pendingProvisioning.delete(id)
@@ -1241,12 +1306,14 @@ export class AltudeWallet {
   rejectProvisioning(id: string): void {
     const pending = this.#pendingProvisioning.get(id)
     if (!pending) return
-    pending.cancelled = new AltudeWalletError(
+    pending.cancelled = pending.cancelled ?? new AltudeWalletError(
       'TRANSACTION',
       'The wallet user rejected account provisioning.',
     )
-    pending.reject(pending.cancelled)
-    this.#pendingProvisioning.delete(id)
+    if (!pending.dispatched) {
+      pending.reject(pending.cancelled)
+      this.#pendingProvisioning.delete(id)
+    }
   }
 
   async getBalance(token?: string) {
@@ -1306,6 +1373,9 @@ export class AltudeWallet {
       this.#lockGeneration++
       this.#vault.lock(this.#active.identityKey)
       this.#cancelPendingTransactions('Wallet locked before transaction completion.', 'WALLET_LOCKED')
+    } else if (!this.#active) {
+      this.#lockGeneration++
+      this.#vault.lock()
     }
     this.#emit({ type: 'state', state: this.state })
   }
@@ -1350,15 +1420,36 @@ export class AltudeWallet {
     code: 'SESSION' | 'WALLET_LOCKED' = 'SESSION',
   ): void {
     for (const [id, pending] of this.#pendingProvisioning) {
-      pending.cancelled = new AltudeWalletError(code, message)
-      pending.reject(pending.cancelled)
-      this.#pendingProvisioning.delete(id)
+      pending.cancelled = pending.cancelled ?? new AltudeWalletError(code, message)
+      if (!pending.dispatched) {
+        pending.reject(pending.cancelled)
+        this.#pendingProvisioning.delete(id)
+      }
     }
     for (const [id, pending] of this.#pendingTransactions) {
-      pending.cancelled = new AltudeWalletError(code, message)
-      pending.reject(pending.cancelled)
-      this.#pendingTransactions.delete(id)
+      pending.cancelled = pending.cancelled ?? new AltudeWalletError(code, message)
+      if (!pending.dispatched) {
+        pending.reject(pending.cancelled)
+        this.#pendingTransactions.delete(id)
+      }
     }
+  }
+
+  #submissionError(pending: PendingTransaction | PendingProvisioning, error: unknown): Error {
+    if (!pending.dispatched) return pending.cancelled ?? asError(error)
+    if (pending.cancelled && error === pending.cancelled)
+      return new AltudeWalletError(
+        'RELAY_SUBMISSION_UNCERTAIN',
+        'The request was cancelled after relay dispatch; check transaction status before submitting again.',
+        undefined,
+        error,
+      )
+    return asError(error)
+  }
+
+  #assertNoSignOutRetry(): void {
+    if (this.#signOutRetryRequired)
+      throw new AltudeWalletError('SESSION', 'Retry sign-out before starting or restoring a wallet session.')
   }
 
   #assertNotCancelled(pending: PendingTransaction): void {

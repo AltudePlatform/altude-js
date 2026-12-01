@@ -421,6 +421,24 @@ describe('mountWalletUI', () => {
     unmount()
   })
 
+  it('offers sign-out retry on remount instead of restoring the retained session', () => {
+    const state: WalletState = {
+      status: 'disconnected', session: null, address: null, protection: null,
+      custody: null, externalProviderId: null, externalChain: null,
+    }
+    const restoreSession = vi.fn(() => Promise.resolve(state))
+    const wallet = {
+      state, needsSignOutRetry: true, externalWalletProviders: [],
+      restoreSession, onEvent: () => () => {}, signOut: () => Promise.resolve(),
+    } as unknown as AltudeWallet
+    const container = document.createElement('div')
+    document.body.append(container)
+    const unmount = mountWalletUI(container, wallet, { presentation: 'inline' })
+    expect(container.textContent).toContain('Retry sign-out')
+    expect(restoreSession).not.toHaveBeenCalled()
+    unmount()
+  })
+
   it('shows the embedded account summary after a successful sign-in', () => {
     const state: WalletState = {
       status: 'connected',
@@ -762,6 +780,54 @@ describe('mountWalletUI', () => {
     resolveSubmitting({ signature: 'signature' })
     await Promise.resolve()
     await Promise.resolve()
+  })
+
+  it('clears cancelled confirmation cards when the embedded wallet is locked', () => {
+    let listener: ((event: WalletEvent) => void) | undefined
+    const state: WalletState = {
+      status: 'connected',
+      session: { user: { id: 'user-1' } },
+      address: '11111111111111111111111111111111',
+      protection: 'device-local',
+      custody: 'embedded',
+      externalProviderId: null,
+      externalChain: null,
+    }
+    const wallet = {
+      state,
+      canStartOtp: false,
+      canSignInWithSocial: false,
+      canSignInWithPasskey: false,
+      externalWalletProviders: [],
+      onEvent: (handler: (event: WalletEvent) => void) => {
+        listener = handler
+        return () => { listener = undefined }
+      },
+      restoreSession: () => Promise.resolve(state),
+      rejectTransaction: vi.fn(),
+      rejectProvisioning: vi.fn(),
+    } as unknown as AltudeWallet
+    const container = document.createElement('div')
+    document.body.append(container)
+    const unmount = mountWalletUI(container, wallet, { presentation: 'modal' })
+    listener?.({
+      type: 'transaction:confirmation',
+      id: 'transfer',
+      intent: { kind: 'sol-transfer', recipient: '11111111111111111111111111111111', amount: 1 },
+    })
+    listener?.({
+      type: 'provisioning:confirmation',
+      id: 'provision',
+      tokens: ['So11111111111111111111111111111111111111112'],
+      network: 'devnet',
+    })
+    expect(container.querySelector('[aria-label="Transaction confirmation transfer"]')).not.toBeNull()
+    expect(container.querySelector('[aria-label="Token account confirmation provision"]')).not.toBeNull()
+
+    listener?.({ type: 'state', state: { ...state, status: 'locked' } })
+    expect(container.querySelector('[aria-label="Transaction confirmation transfer"]')).toBeNull()
+    expect(container.querySelector('[aria-label="Token account confirmation provision"]')).toBeNull()
+    unmount()
   })
 
   it('keeps external-wallet confirmations actionable after an unchanged connected-state event', () => {

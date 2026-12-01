@@ -400,9 +400,25 @@ export class WalletVault {
     return this.#unlocked.has(identityKey)
   }
 
-  async findByServerUserId(userId: string): Promise<WalletStoreRecord | undefined> {
+  async findByServerUserId(userId: string, address?: string | null): Promise<WalletStoreRecord | undefined> {
     await this.#writeQueue
-    return this.#store.getByServerUserId(userId)
+    if (typeof this.#store.getAllByServerUserId !== 'function') {
+      throw new AltudeWalletError(
+        'CONFIGURATION',
+        'WalletStore must implement getAllByServerUserId to restore legacy sessions safely.',
+      )
+    }
+    const records = (await this.#store.getAllByServerUserId(userId)).filter(
+      (record) => record.serverUserId === userId && !record.identityKey.startsWith('altude:browser:v1:'),
+    )
+    const matches = address ? records.filter((record) => record.publicKey === address) : records
+    if (matches.length > 1) {
+      throw new AltudeWalletError(
+        'SESSION',
+        'Multiple local wallet keys match this session. Sign in again to select the correct identity.',
+      )
+    }
+    return matches[0]
   }
 
   async associateServerUser(identityKey: string, userId: string): Promise<void> {

@@ -32,12 +32,12 @@ export class IndexedDbWalletStore implements WalletStore {
     )
   }
 
-  async getByServerUserId(serverUserId: string): Promise<WalletStoreRecord | undefined> {
+  async getAllByServerUserId(serverUserId: string): Promise<WalletStoreRecord[]> {
     const records = await this.#request(
       'readonly',
       (store) => store.getAll() as IDBRequest<WalletStoreRecord[]>,
     )
-    return records.find((record) => record.serverUserId === serverUserId)
+    return records.filter((record) => record.serverUserId === serverUserId)
   }
 
   async createIfAbsent(record: WalletStoreRecord): Promise<WalletStoreCreateResult> {

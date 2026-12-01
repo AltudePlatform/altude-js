@@ -222,7 +222,7 @@ export function mountWalletUI(
   let tokenMint = ''
   let externalWalletsExpanded = false
   let busy = false
-  let signOutPending = false
+  let signOutPending = wallet.needsSignOutRetry
   let message = ''
   let errorMessage = ''
   let loginErrorMessage = ''
@@ -281,10 +281,11 @@ export function mountWalletUI(
       errorMessage = event.error.message
     }
     if (event.type === 'state') {
-      if (event.state.status === 'disconnected') {
+      if (wallet.needsSignOutRetry) signOutPending = true
+      if (event.state.status === 'disconnected' || event.state.status === 'locked') {
         pending.clear()
         provisioning.clear()
-      } else if (event.state.status === 'connected') {
+      } else {
         for (const [id, request] of pending) {
           if (
             request.userId !== (event.state.session?.user.id ?? null) ||
@@ -1408,7 +1409,7 @@ export function mountWalletUI(
       render()
     })
   }
-  void wallet.restoreSession().catch((error: unknown) => {
+  if (!signOutPending) void wallet.restoreSession().catch((error: unknown) => {
     if (!mounted) return
     errorMessage = error instanceof Error ? error.message : String(error)
     render()

@@ -32,6 +32,21 @@ describe('WalletVault', () => {
     vi.restoreAllMocks()
   })
 
+  it('selects a matching legacy address and rejects ambiguous IndexedDB records', async () => {
+    const vault = new WalletVault({ store: new IndexedDbWalletStore(indexedDB) })
+    const first = await vault.getOrCreateAddress('legacy:indexeddb:first')
+    const second = await vault.getOrCreateAddress('legacy:indexeddb:second')
+    await vault.associateServerUser('legacy:indexeddb:first', 'legacy-indexeddb-user')
+    await vault.associateServerUser('legacy:indexeddb:second', 'legacy-indexeddb-user')
+    expect(first).not.toBe(second)
+    const fresh = new WalletVault({ store: new IndexedDbWalletStore(indexedDB) })
+    expect((await fresh.findByServerUserId('legacy-indexeddb-user', second))?.identityKey)
+      .toBe('legacy:indexeddb:second')
+    await expect(fresh.findByServerUserId('legacy-indexeddb-user')).rejects.toMatchObject({
+      code: 'SESSION',
+    })
+  })
+
   it('looks up a local identity without generating a key and reuses an existing address without randomness', async () => {
     const store = new IndexedDbWalletStore(indexedDB)
     const vault = new WalletVault({ store })
@@ -212,7 +227,7 @@ describe('WalletVault', () => {
     const finishWrite = deferred<boolean>()
     const delayedStore: WalletStore = {
       get: (identityKey) => store.get(identityKey),
-      getByServerUserId: (userId) => store.getByServerUserId(userId),
+      getAllByServerUserId: (userId) => store.getAllByServerUserId(userId),
       createIfAbsent: (record) => store.createIfAbsent(record),
       async update(identityKey, update) {
         writeStarted.resolve(true)
@@ -324,7 +339,7 @@ describe('WalletVault', () => {
     let pause = true
     const delayed: WalletStore = {
       get: (key) => store.get(key),
-      getByServerUserId: (id) => store.getByServerUserId(id),
+      getAllByServerUserId: (id) => store.getAllByServerUserId(id),
       createIfAbsent: (record) => store.createIfAbsent(record),
       put: (record) => store.put(record),
       delete: (key) => store.delete(key),
@@ -361,7 +376,7 @@ describe('WalletVault', () => {
     const finish = deferred<boolean>()
     const delayed: WalletStore = {
       get: (key) => store.get(key),
-      getByServerUserId: (id) => store.getByServerUserId(id),
+      getAllByServerUserId: (id) => store.getAllByServerUserId(id),
       put: (record) => store.put(record),
       delete: (key) => store.delete(key),
       update: (key, update) => store.update(key, update),

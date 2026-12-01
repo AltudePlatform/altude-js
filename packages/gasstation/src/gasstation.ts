@@ -55,6 +55,7 @@ export interface AltudeGasStationConfig {
 
 export interface SendOptions {
   beforeDispatch?: () => void
+  onDispatch?: () => void
   /** Fail closed if authoritative transaction config differs from the approved cluster. */
   expectedNetwork?: SolanaNetwork
   /** Sender wallet address (base58). Mirrors Android SDK `SendOptions.account`. */
@@ -96,6 +97,7 @@ export interface SerializeInstructionPayloadOptions {
 
 export interface CreateAccountOptions {
   beforeDispatch?: () => void
+  onDispatch?: () => void
   expectedNetwork?: SolanaNetwork
   /** Wallet address for token account ownership. Must match the signer when provided. */
   account?: string
@@ -160,7 +162,7 @@ export interface CloseAccountOptions {
 }
 
 const TOKEN_PROGRAM_ADDRESS = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
-const WRAPPED_SOL_MINT_ADDRESS = 'So11111111111111111111111111111111111111112'
+export const WRAPPED_SOL_MINT_ADDRESS = 'So11111111111111111111111111111111111111112'
 
 // Bind transaction preparation and signing to the network the user approved.
 function assertExpectedNetwork(config: ConfigResponse, expected?: SolanaNetwork): void {
@@ -336,6 +338,7 @@ export class AltudeGasStation {
         transaction: options.signedTransaction,
         ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
         ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
+        ...(options.onDispatch && { onDispatch: options.onDispatch }),
         ...(options.commitment !== undefined && { commitment: options.commitment }),
       })
     }
@@ -450,6 +453,7 @@ export class AltudeGasStation {
         transaction: signedTransaction,
         ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
         ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
+        ...(options.onDispatch && { onDispatch: options.onDispatch }),
         ...(options.commitment !== undefined && { commitment: options.commitment }),
       })
     }
@@ -577,6 +581,7 @@ export class AltudeGasStation {
         signedTransaction,
         ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
         ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
+        ...(options.onDispatch && { onDispatch: options.onDispatch }),
       })
     }
 

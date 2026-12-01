@@ -155,7 +155,8 @@ export interface WalletStoreCreateResult {
 
 export interface WalletStore {
   get(identityKey: string): Promise<WalletStoreRecord | undefined>
-  getByServerUserId(serverUserId: string): Promise<WalletStoreRecord | undefined>
+  /** Return all records for this user so restoration can reject ambiguous matches. */
+  getAllByServerUserId(serverUserId: string): Promise<WalletStoreRecord[]>
   createIfAbsent(record: WalletStoreRecord): Promise<WalletStoreCreateResult>
   /** Atomically reads and replaces or deletes a record; the callback must be synchronous. */
   update(

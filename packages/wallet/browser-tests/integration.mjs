@@ -407,6 +407,16 @@ try {
       })}, ${JSON.stringify(consumerOrigin)});window.close()</script>`,
     })
   })
+  await page.route('https://api.example.test/api/EmbeddedWallet/session', async (route) => {
+    assert.equal(route.request().headers().authorization, 'Bearer broker-opaque-session')
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        IsAuthenticated: true, AppId: '-17.42', UserId: 'broker-browser-user',
+        User: { Id: 'broker-browser-user', Email: 'broker@example.test', WalletAddress: brokerAddress },
+      }),
+    })
+  })
   await page.evaluate(async () => {
     const sdk = window.AltudeWalletSDK
     const broker = await sdk.createBrowserWalletAuth({
@@ -415,6 +425,7 @@ try {
     window.testBroker = broker
     const wallet = new sdk.AltudeWallet({
       apiKey: 'browser-broker-key', apiBaseUrl: 'https://api.example.test', auth: broker.auth,
+      sessionTokenStore: new sdk.BrowserSessionTokenStore(sessionStorage, 'broker-restore-test'),
     })
     window.testBrokerWallet = wallet
     const container = document.createElement('div')
@@ -439,6 +450,25 @@ try {
   await brokerWallet.getByRole('textbox', { name: 'Digit 1 of 6', exact: true }).pressSequentially('246810')
   await brokerWallet.locator('.account-identity').waitFor()
   assert.equal(await page.evaluate(() => window.testBrokerWallet.state.status), 'connected')
+  const brokerRequestsBeforeRestore = brokerRequests.length
+  const restoredBroker = await page.evaluate(async () => {
+    const sdk = window.AltudeWalletSDK
+    const wallet = new sdk.AltudeWallet({
+      apiKey: 'browser-broker-key', apiBaseUrl: 'https://api.example.test', auth: window.testBroker.auth,
+      sessionTokenStore: new sdk.BrowserSessionTokenStore(sessionStorage, 'broker-restore-test'),
+    })
+    const initial = wallet.state
+    const restored = await wallet.restoreSession()
+    const signature = await wallet.signMessage(new TextEncoder().encode('fresh broker restore'))
+    return { initial, restored, signature: Array.from(signature) }
+  })
+  assert.equal(restoredBroker.initial.status, 'disconnected')
+  assert.equal(restoredBroker.restored.status, 'connected')
+  assert.equal(restoredBroker.restored.session.appId, '-17.42')
+  assert.equal(restoredBroker.restored.session.userId, 'broker-browser-user')
+  assert.equal(restoredBroker.restored.address, brokerAddress)
+  assert.equal(verifyEd25519(brokerAddress, Buffer.from('fresh broker restore'), Buffer.from(restoredBroker.signature)), true)
+  assert.ok(brokerRequests.slice(brokerRequestsBeforeRestore).every(({ path }) => path === '/config'), 'restoration must not log in again')
   await page.evaluate(() => {
     const sdk = window.AltudeWalletSDK
     const wallet = new sdk.AltudeWallet({
@@ -916,7 +946,7 @@ async function testConnectBeforeRestore(page) {
         if (pauseRead) { pauseRead = false; readReached(); await readGate }
         return record
       },
-      getByServerUserId: (id) => base.getByServerUserId(id),
+      getAllByServerUserId: (id) => base.getAllByServerUserId(id),
       put: (record) => base.put(record),
       delete: (key) => base.delete(key),
       update: (key, fn) => base.update(key, fn),
@@ -984,7 +1014,7 @@ async function testStaleRestore(page) {
         if (pause) { pause = false; reached(); await gate }
         return record
       },
-      getByServerUserId: (id) => base.getByServerUserId(id),
+      getAllByServerUserId: (id) => base.getAllByServerUserId(id),
       put: (record) => base.put(record),
       delete: (key) => base.delete(key),
       update: (key, fn) => base.update(key, fn),
@@ -1087,8 +1117,8 @@ async function testRealRelayCancellation(page) {
     await Promise.race([refreshReached, page.waitForFunction(() => window.realRelayError, null, { timeout: 15_000 }).then(async () => { throw new Error(`Real relay failed: ${await page.evaluate(() => window.realRelayError)}`) })])
     await page.evaluate(() => window.realRelayWallet.signOut())
     releaseRefresh()
-    assert.equal(await page.evaluate(() => window.realRelayOutcome), 'SESSION')
-    assert.equal(await page.evaluate(() => window.realRelayApproval), 'SESSION')
+    assert.equal(await page.evaluate(() => window.realRelayOutcome), 'RELAY_SUBMISSION_UNCERTAIN')
+    assert.equal(await page.evaluate(() => window.realRelayApproval), 'RELAY_SUBMISSION_UNCERTAIN')
     assert.equal(relayCount, 1, 'sign-out during refresh must prevent the authenticated retry')
     assert.ok(configCount >= 2, 'real dispatcher must refresh configuration after relay 401')
   } finally {
@@ -1101,14 +1131,16 @@ async function testRealRelayCancellation(page) {
 async function testRealRelayLock(page) {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }
   for (const operation of ['transfer', 'provision']) {
-    for (const phase of ['dispatch', 'retry']) {
+    for (const [phase, cancellation] of [
+      ['dispatch', 'lock'], ['dispatch', 'reject'], ['dispatch', 'signout'], ['retry', 'lock'],
+    ]) {
       let relayCount = 0
       let reachedRefresh
       let releaseRefresh
       const refreshReached = new Promise((resolve) => { reachedRefresh = resolve })
       const refreshRelease = new Promise((resolve) => { releaseRefresh = resolve })
-      const base = `https://lock-${operation}-${phase}.example.test`
-      const rpc = `https://rpc-lock-${operation}-${phase}.example.test`
+      const base = `https://lock-${operation}-${phase}-${cancellation}.example.test`
+      const rpc = `https://rpc-lock-${operation}-${phase}-${cancellation}.example.test`
       await page.evaluate(() => { window.lockRelaySigned = false })
       await page.route(`${base}/**`, async (route) => {
         const request = route.request()
@@ -1163,6 +1195,7 @@ async function testRealRelayLock(page) {
           const wallet = new sdk.AltudeWallet({
             apiKey: 'lock-relay-test', apiBaseUrl: 'https://api.example.test', network: 'devnet', auth: {}, gasStation: gs,
             fetch: async (url, request) => {
+              if (url.endsWith('/signout')) return new Response('{"Success":true}')
               if (!url.endsWith('/auth0')) throw new Error(`Unexpected identity request ${url}`)
               return new Response(JSON.stringify({
                 Success: true, SessionToken: 'lock-session',
@@ -1179,6 +1212,7 @@ async function testRealRelayLock(page) {
           })
           wallet.onEvent((event) => {
             if (event.type === 'transaction:confirmation' || event.type === 'provisioning:confirmation') {
+              window.lockRelayConfirmation = event.id
               window.lockRelayApproval = outcome(event.type === 'transaction:confirmation'
                 ? wallet.approveTransaction(event.id) : wallet.approveProvisioning(event.id))
             }
@@ -1196,16 +1230,24 @@ async function testRealRelayLock(page) {
         const priorPosts = phase === 'dispatch' ? 0 : 1
         assert.equal(relayCount, priorPosts, `${operation}: exact pre-lock relay count`)
         assert.equal(await page.evaluate(() => window.lockRelaySigned), true)
-        assert.equal(await page.evaluate(() => {
-          window.lockRelayWallet.lock()
-          return window.lockRelayWallet.state.status
-        }), 'locked')
-        await page.waitForFunction(() => window.lockRelayError !== null, null, { timeout: 5_000 })
-        assert.equal(await page.evaluate(() => window.lockRelayOutcome), 'WALLET_LOCKED')
+        await page.evaluate(async ({ cancellation, operation }) => {
+          if (cancellation === 'lock') window.lockRelayWallet.lock()
+          else if (cancellation === 'signout') await window.lockRelayWallet.signOut()
+          else if (operation === 'transfer') window.lockRelayWallet.rejectTransaction(window.lockRelayConfirmation)
+          else window.lockRelayWallet.rejectProvisioning(window.lockRelayConfirmation)
+        }, { cancellation, operation })
+        const expected = phase === 'retry' ? 'RELAY_SUBMISSION_UNCERTAIN'
+          : cancellation === 'lock' ? 'WALLET_LOCKED' : cancellation === 'reject' ? 'TRANSACTION' : 'SESSION'
+        if (phase === 'dispatch') {
+          await page.waitForFunction(() => window.lockRelayError !== null, null, { timeout: 5_000 })
+          assert.equal(await page.evaluate(() => window.lockRelayOutcome), expected)
+        }
         releaseRefresh()
-        assert.equal(await page.evaluate(() => window.lockRelayApproval), 'WALLET_LOCKED')
-        assert.equal(relayCount, priorPosts, `${operation}: lock must prevent ${phase}`)
-        assert.equal(await page.evaluate(() => window.lockRelayWallet.state.status), 'locked')
+        assert.equal(await page.evaluate(() => window.lockRelayOutcome), expected)
+        assert.equal(await page.evaluate(() => window.lockRelayApproval), expected)
+        assert.equal(relayCount, priorPosts, `${operation}: ${cancellation} must prevent ${phase}`)
+        if (cancellation === 'lock') assert.equal(await page.evaluate(() => window.lockRelayWallet.state.status), 'locked')
+        if (cancellation === 'signout') assert.equal(await page.evaluate(() => window.lockRelayWallet.state.status), 'disconnected')
       } finally {
         releaseRefresh()
         await page.unroute(`${base}/**`)
@@ -1429,7 +1471,7 @@ async function testPersistentCreationRace(page) {
     const releasePromise = new Promise((resolve) => { release = resolve })
     let delay = true
     const delayedStore = {
-      get: (key) => base.get(key), getByServerUserId: (id) => base.getByServerUserId(id),
+      get: (key) => base.get(key), getAllByServerUserId: (id) => base.getAllByServerUserId(id),
       put: (record) => base.put(record), delete: (key) => base.delete(key),
       update: (key, update) => base.update(key, update),
       async createIfAbsent(record) {
