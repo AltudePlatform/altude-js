@@ -330,16 +330,25 @@ bearer tokens across page loads. Supply a `SessionTokenStore` implementation to
 enable restoration, then call `restoreSession()`. The included
 `BrowserSessionTokenStore` uses `sessionStorage` for convenience and is
 accessible to same-origin JavaScript; use an application-appropriate store for
-your threat model. Restoring an already locked wallet does not unlock it; call
-`unlock()` or `unlockWithPasskey()` explicitly.
+your threat model. `await wallet.lock()` locks local signing immediately and
+waits for the lock to be recorded. A new wallet sharing that store restores the
+session locked until `unlock()` or `unlockWithPasskey()` succeeds.
 Custom `WalletStore` implementations must return every matching record from
 `getAllByServerUserId`; legacy restoration uses the registered address to select
 the key and rejects ambiguous addressless sessions.
 
-The provided browser token store does not yet scope its default key by API
-deployment or application. Use distinct storage keys for each deployment and
-application. After failed sign-out, retry on the same wallet instance before
-recreating it; revocation-only state is not yet persisted across instances.
+The SDK scopes credentials by API deployment and API key, and by application
+when using the browser broker.
+If you pass broker credentials to `connect()` yourself, configure the matching
+`auth.browserBroker` discovery metadata first; `createBrowserWalletAuth()`
+sets it automatically.
+Custom `SessionTokenStore` implementations must isolate scopes and apply
+`update(scope, callback)` atomically. Legacy unscoped tokens are never
+restored or sent for revocation; sign in again after upgrading.
+Sign-out records the session as usable only for revocation before contacting
+the API. If revocation fails, retry `signOut()` on the same wallet or another
+wallet using the same scope and store. The retained credential cannot restore
+access or be replaced by a new sign-in before revocation completes.
 
 ## Transactions and data
 
@@ -351,16 +360,16 @@ Gas Station SDK builds, locally signs, and submits supported requests. Opaque
 instruction sets and Token-2022 transfers are rejected/not exposed until the
 relay SDK supports them.
 
-Confirmation is **asynchronous**: the SDK first reads fresh authoritative
-`RpcEnvironment` from transaction config. Always wait for the event rather than
-assuming an ID is available immediately after requesting a transfer.
-The confirmation carries an immutable intent with that network. An explicitly
-configured wallet network is a constraint, not permission to override the
-server. Changes are rejected before signing and again before relay; the
-Gas Station execution and its HTTP retry/fallback boundaries receive the same
-`expectedNetwork`. Without an explicit
-constraint, the server selects the network. Missing/unsupported config fails
-closed rather than falling back to a public RPC or guessed cluster.
+Confirmation is **asynchronous**: the SDK first reads fresh transaction config.
+Wait for the confirmation event before displaying an approval. It carries the
+immutable `cluster` (`id` and `name`) selected by the API key. Show the cluster
+name; a configured public-network constraint can narrow approval but never
+override the server. Wallet approval requires a positive `ClusterId`: deploy the
+enforcing API to all serving instances before enabling these wallet clients.
+Gas Station checks the approved ID before signing and dispatch, and sends
+`ExpectedClusterId` for the relay to enforce at acceptance. A mismatch requires
+new approval; the SDK never reroutes. Existing Gas Station callers that do not
+request cluster binding are unchanged.
 
 Approval claims the request immediately; concurrent `approveTransaction(id)`
 calls reject with a `TRANSACTION` error rather than submit another transfer.
@@ -376,7 +385,7 @@ confirmation; unlocking again does not revive cancelled work. External-wallet
 
 `createAccount(tokens?, signal?)` now **requests** provisioning; it does not immediately
 submit. Headless consumers must handle `provisioning:confirmation`, display
-its frozen token list and network, then call `approveProvisioning(id)` or
+its frozen token list and cluster name, then call `approveProvisioning(id)` or
 `rejectProvisioning(id)`. When no tokens are specified, the list contains the
 default wrapped SOL mint that will be provisioned. The returned promise settles only after that decision
 and execution. Do not await it inside a UI busy wrapper that disables the
@@ -407,6 +416,12 @@ With neither source configured, the UI offers no guessed login methods.
 Unavailable external providers are hidden, and capability checks also apply
 to headless connection attempts. SMS send/resend requires initially unchecked
 consent and configured copy; editing the phone number or channel clears consent.
+
+Default brand tokens and the cropped mark come from the standalone Angular
+wallet demo. They are bundled offline; no asset fetch or Angular dependency is
+needed. Maintainers with source access can run `node scripts/sync-wallet-brand.mjs`
+from the workspace root after updating the pinned revision in that script.
+Run the same command with `--check` to verify the generated file.
 
 The managed UI places email/SMS first, configured social and passkey buttons
 next, and an expandable Web3 wallet row last. The row lists only enabled,

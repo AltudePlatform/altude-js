@@ -439,6 +439,36 @@ describe('mountWalletUI', () => {
     unmount()
   })
 
+  it('offers sign-out retry when restoration finds a revocation-only credential', async () => {
+    const state: WalletState = {
+      status: 'disconnected', session: null, address: null, protection: null,
+      custody: null, externalProviderId: null, externalChain: null,
+    }
+    let needsSignOutRetry = false
+    let listener: ((event: WalletEvent) => void) | undefined
+    const wallet = {
+      state, externalWalletProviders: [],
+      get needsSignOutRetry() { return needsSignOutRetry },
+      onEvent: (handler: (event: WalletEvent) => void) => {
+        listener = handler
+        return () => { listener = undefined }
+      },
+      restoreSession: async () => {
+        await Promise.resolve()
+        needsSignOutRetry = true
+        listener?.({ type: 'state', state })
+        throw new Error('Retry sign-out before restoring a wallet session.')
+      },
+      signOut: () => Promise.resolve(),
+    } as unknown as AltudeWallet
+    const container = document.createElement('div')
+    document.body.append(container)
+    const unmount = mountWalletUI(container, wallet, { presentation: 'inline' })
+    await vi.waitFor(() => { expect(container.textContent).toContain('Retry sign-out') })
+    expect(container.textContent).not.toContain('Sign in to Altude')
+    unmount()
+  })
+
   it('shows the embedded account summary after a successful sign-in', () => {
     const state: WalletState = {
       status: 'connected',
@@ -830,7 +860,7 @@ describe('mountWalletUI', () => {
     unmount()
   })
 
-  it('keeps external-wallet confirmations actionable after an unchanged connected-state event', () => {
+  it('keeps external-wallet confirmations actionable after an unchanged connected-state event', async () => {
     let listener: ((event: WalletEvent) => void) | undefined
     const state: WalletState = {
       status: 'connected',
@@ -856,7 +886,7 @@ describe('mountWalletUI', () => {
       },
       restoreSession: () => Promise.resolve(state),
       signOut: () => Promise.resolve(),
-      lock: () => listener?.({ type: 'state', state }),
+      lock: () => { listener?.({ type: 'state', state }); return Promise.resolve() },
       approveTransaction,
       rejectTransaction: vi.fn(),
     } as unknown as AltudeWallet
@@ -873,7 +903,7 @@ describe('mountWalletUI', () => {
         amount: 100,
       },
     })
-    wallet.lock()
+    await wallet.lock()
 
     const group = container.querySelector(
       '[role="group"][aria-label="Transaction confirmation external-request"]',
@@ -1387,6 +1417,7 @@ describe('mountWalletUI', () => {
     clickControl(container, 'Lock wallet')
     expect(mocks.lock).toHaveBeenCalledOnce()
     setState({ ...wallet.state, status: 'locked', protection: 'passkey' })
+    await vi.waitFor(() => { expect(findControl(container, 'Unlock with passkey').disabled).toBe(false) })
     clickControl(container, 'Unlock with passkey')
     await vi.waitFor(() => { expect(mocks.unlockWithPasskey).toHaveBeenCalledOnce(); })
     await vi.waitFor(() => { expect(findControl(container, 'Sign out').disabled).toBe(false); })
@@ -1683,7 +1714,7 @@ function createUiHarness(initial?: WalletState) {
     createLocalWallet: vi.fn(() => Promise.resolve(state)),
     openLocalWallet: vi.fn((_handle: string) => Promise.resolve(state)),
     protectWithPasskey: vi.fn(() => Promise.resolve(state)),
-    lock: vi.fn(),
+    lock: vi.fn(() => Promise.resolve()),
     unlockWithPasskey: vi.fn(() => Promise.resolve(state)),
     signOut: vi.fn(() => Promise.resolve()),
     createAccount: vi.fn((_tokens?: string[], _signal?: AbortSignal) => Promise.resolve(accountResult)),

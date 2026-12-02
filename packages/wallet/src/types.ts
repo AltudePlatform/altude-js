@@ -46,7 +46,7 @@ export interface WalletSession {
 }
 
 export interface WalletAuthProvider {
-  /** Discovery scope for the first-party browser broker, including restoration. */
+  /** Required when returning broker credentials. The first-party provider supplies it automatically. */
   browserBroker?: { appId: string; walletAccessVersion: 1 }
   startOtp?(channel: OtpChannel, identifier: string): Promise<void>
   verifyOtp?(channel: OtpChannel, identifier: string, code: string): Promise<WalletIdentityToken>
@@ -115,20 +115,23 @@ export interface WalletState {
   externalChain: ExternalWalletConnection['chain'] | null
 }
 
+export type WalletApprovalCluster = Readonly<{ id: number; name: string }>
+
 export type WalletEvent =
   | { type: 'state'; state: WalletState }
   | {
       type: 'setup:progress'
       stage: 'securing-device' | 'connecting-account' | 'finishing'
     }
-  | { type: 'transaction:confirmation'; id: string; intent: WalletTransactionIntentSnapshot }
+  | { type: 'transaction:confirmation'; id: string; intent: WalletTransactionIntentSnapshot; cluster?: WalletApprovalCluster }
   | { type: 'transaction:complete'; id: string; result: WalletTransactionResult }
   | { type: 'transaction:error'; id: string; error: Error }
   | {
       type: 'provisioning:confirmation'
       id: string
       tokens: readonly string[]
-      network: NonNullable<AltudeWalletConfig['network']>
+      network?: NonNullable<AltudeWalletConfig['network']>
+      cluster?: WalletApprovalCluster
     }
   | { type: 'provisioning:complete'; id: string; result: CreateAccountResponse }
   | { type: 'provisioning:error'; id: string; error: Error }
@@ -167,10 +170,25 @@ export interface WalletStore {
   delete(identityKey: string): Promise<void>
 }
 
+/** A credential issued for one storage scope. Never expose its token in wallet state. */
+export interface StoredWalletSession {
+  readonly id: string
+  readonly token: string
+  readonly appId?: string
+  readonly state: 'restorable' | 'locked' | 'revocation-only'
+  /** Changes on every explicit lock, including repeated locks during an unlock. */
+  readonly lockId?: string
+}
+
 export interface SessionTokenStore {
-  get(): Promise<string | null>
-  set(token: string): Promise<void>
-  clear(): Promise<void>
+  /** Return the latest committed record for this opaque deployment/app scope. */
+  get(scope: string): Promise<StoredWalletSession | null>
+  /** Atomically replace or remove a scoped record and return the committed result. */
+  update(
+    scope: string,
+    // Called synchronously against the current value; do not mutate it.
+    update: (current: StoredWalletSession | null) => StoredWalletSession | null,
+  ): Promise<StoredWalletSession | null>
 }
 
 export interface WalletVaultOptions {

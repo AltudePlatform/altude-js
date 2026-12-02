@@ -34,6 +34,8 @@ export interface ConfigResponse {
   RpcUrl: string
   Token: string
   RpcEnvironment: string
+  /** Stable ID of the API-key-bound cluster; absent on legacy servers. */
+  ClusterId?: number | null
   TokenExpiration: string | null
   walletUi?: WalletUiConfiguration | null
 }
@@ -64,6 +66,8 @@ export interface WalletUiConfiguration {
 
 export interface RelayDispatchConstraints {
   expectedNetwork?: SolanaNetwork
+  /** Require this configured cluster at relay acceptance. */
+  expectedClusterId?: number
   /** Synchronous guard invoked after configuration awaits, immediately before each dispatch. */
   beforeDispatch?: () => void
   /** Called synchronously immediately before a relay HTTP request is dispatched. */
@@ -406,7 +410,10 @@ export class AltudeHttpClient {
     await this.#ensureConfig()
     return this.#dispatchTransaction<SendTransactionResponse>(
       '/api/Transaction/send',
-      { SignedTransaction: options.transaction },
+      {
+        SignedTransaction: options.transaction,
+        ...(options.expectedClusterId === undefined ? {} : { ExpectedClusterId: options.expectedClusterId }),
+      },
       options,
     )
   }
@@ -446,7 +453,10 @@ export class AltudeHttpClient {
     await this.#ensureConfig()
     return this.#dispatchTransaction<CreateAccountResponse>(
       '/api/Account/create',
-      { signedTransaction: options.signedTransaction },
+      {
+        signedTransaction: options.signedTransaction,
+        ...(options.expectedClusterId === undefined ? {} : { ExpectedClusterId: options.expectedClusterId }),
+      },
       options,
     )
   }
@@ -1034,10 +1044,11 @@ export class AltudeHttpClient {
     let attemptLimit = retries
     const isConfigEndpoint = path.startsWith('/api/transaction/config')
     for (let attempt = 0; attempt < attemptLimit; attempt++) {
-      if (constraints?.expectedNetwork) {
+      if (constraints?.expectedNetwork || constraints?.expectedClusterId !== undefined) {
         const config = await this.getConfig()
         const actual = config.RpcEnvironment.toLowerCase()
-        if ((actual === 'mainnet' ? 'mainnet-beta' : actual) !== constraints.expectedNetwork) {
+        assertExpectedCluster(config, constraints.expectedClusterId)
+        if (constraints.expectedNetwork && (actual === 'mainnet' ? 'mainnet-beta' : actual) !== constraints.expectedNetwork) {
           throw new AltudeError({
             code: 'RPC_ERROR',
             message: 'The authoritative RPC environment changed before relay dispatch.',
@@ -1149,8 +1160,19 @@ export class AltudeHttpClient {
   }
 }
 
+export function assertExpectedCluster(config: ConfigResponse, expected?: number): void {
+  if (expected === undefined) return
+  if (!Number.isInteger(expected) || expected < 1 || expected > 2_147_483_647 || config.ClusterId !== expected) {
+    throw new AltudeError({
+      code: 'RPC_ERROR',
+      message: 'The authoritative cluster does not match the approved transaction cluster.',
+      remediation: 'Review the cluster and request a new approval.',
+    })
+  }
+}
+
 function isDefiniteRelayRejection(status: number, text: string): boolean {
-  if (status !== 400 && status !== 429) return false
+  if (status !== 400 && status !== 409 && status !== 429) return false
   let value: unknown
   try {
     value = JSON.parse(text) as unknown
@@ -1160,6 +1182,7 @@ function isDefiniteRelayRejection(status: number, text: string): boolean {
   }
   if (!value || typeof value !== 'object') return false
   const body = value as Record<string, unknown>
+  if (status === 409) return (body.code ?? body.Code) === 'CLUSTER_MISMATCH'
   if (status === 429) return body.error === 'rent_protection_blocked'
   return (
     (body.isValid ?? body.IsValid) === false &&

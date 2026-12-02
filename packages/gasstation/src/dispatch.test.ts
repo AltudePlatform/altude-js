@@ -159,6 +159,30 @@ describe('real facade and HTTP relay dispatch constraints', () => {
     },
   )
 
+  it.each(['transfer', 'provisioning'] as const)(
+    'sends the stable cluster ID for %s and treats relay reassignment as a definite rejection',
+    async (operation) => {
+      const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
+      const relayBodies: unknown[] = []
+      vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+        if (url.endsWith('/api/transaction/config')) return Promise.resolve(response({
+          FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test', Token: 'synthetic-token',
+          RpcEnvironment: 'Partner Devnet', ClusterId: 7, TokenExpiration: null,
+        }))
+        if (typeof init?.body !== 'string') throw new Error('Expected serialized transaction')
+        relayBodies.push(JSON.parse(init.body))
+        return Promise.resolve(response({ code: 'CLUSTER_MISMATCH' }, 409))
+      }))
+      const submit = (expectedClusterId: number) => operation === 'transfer'
+        ? client.sendTransaction({ transaction: 'signed', expectedClusterId })
+        : client.createAccount({ signedTransaction: 'signed', expectedClusterId })
+      await expect(submit(8)).rejects.toMatchObject({ code: 'RPC_ERROR' })
+      expect(relayBodies).toEqual([])
+      await expect(submit(7)).rejects.toMatchObject({ code: 'RELAY_ERROR' })
+      expect(relayBodies).toEqual([expect.objectContaining({ ExpectedClusterId: 7 })])
+    },
+  )
+
   for (const operation of ['transfer', 'provisioning'] as const) {
     it.each([
       'network-refresh',

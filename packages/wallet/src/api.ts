@@ -179,9 +179,10 @@ export class EmbeddedWalletApi {
       method: 'POST',
       sessionToken: token,
     })
-    if (field(data, 'success', 'Success') === false) {
+    const success = field(data, 'success', 'Success')
+    if (success !== true) {
       throw new AltudeWalletError(
-        'SESSION',
+        success === false ? 'SESSION' : 'INVALID_RESPONSE',
         stringField(data, 'message', 'Message') || 'The API could not revoke the wallet session.',
       )
     }

@@ -1,158 +1,163 @@
+import { walletBrandMark, walletBrandTokens } from './brand.generated.js'
 import type { WalletEvent, WalletState, WalletUiOptions } from './types.js'
 import type { AltudeWallet } from './wallet.js'
 
 let walletUiInstance = 0
 
+function brandToken(token: keyof typeof walletBrandTokens): string {
+  return `var(--altude-${token},${walletBrandTokens[token]})`
+}
+
 const styles = `
-.altude-wallet-ui{font:14px/1.5 Manrope,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--altude-ink,#071922)}
+.altude-wallet-ui{font:14px/1.5 Manrope,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:${brandToken('ink')}}
 .altude-wallet-ui *{box-sizing:border-box}
 .altude-wallet-ui [hidden]{display:none!important}
 .altude-wallet-ui .overlay{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));background:rgba(7,25,34,.4)}
-.altude-wallet-ui .panel{width:min(100%,420px);max-height:calc(100dvh - 32px);overflow:auto;padding:24px clamp(16px,5%,28px);container-type:inline-size;overflow-wrap:anywhere;background:var(--altude-surface,#fff);border:1px solid var(--altude-line,#dce2e5);border-radius:20px;box-shadow:0 24px 80px -24px rgba(7,25,34,.3)}
-.altude-wallet-ui .inline{width:100%;max-width:420px;margin:auto;padding:24px clamp(16px,5%,28px) 28px;container-type:inline-size;overflow-wrap:anywhere;background:var(--altude-surface,#fff);border:1px solid var(--altude-line,#dce2e5);border-radius:20px;box-shadow:0 16px 48px -24px rgba(7,25,34,.22)}
-.altude-wallet-ui .fullscreen{position:fixed;inset:0;z-index:2147483000;overflow:auto;padding:24px;background:var(--altude-canvas,#efefef)}
+.altude-wallet-ui .panel{width:min(100%,420px);max-height:calc(100dvh - 32px);overflow:auto;padding:24px clamp(16px,5%,28px);container-type:inline-size;overflow-wrap:anywhere;background:${brandToken('surface')};border:1px solid ${brandToken('line')};border-radius:20px;box-shadow:0 24px 80px -24px rgba(7,25,34,.3)}
+.altude-wallet-ui .inline{width:100%;max-width:420px;margin:auto;padding:24px clamp(16px,5%,28px) 28px;container-type:inline-size;overflow-wrap:anywhere;background:${brandToken('surface')};border:1px solid ${brandToken('line')};border-radius:20px;box-shadow:0 16px 48px -24px rgba(7,25,34,.22)}
+.altude-wallet-ui .fullscreen{position:fixed;inset:0;z-index:2147483000;overflow:auto;padding:24px;background:${brandToken('canvas')}}
 .altude-wallet-ui .header{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:24px}
-.altude-wallet-ui .brand{display:inline-flex;min-width:0;align-items:center;gap:10px;color:var(--altude-ink,#071922);font-size:14px;font-weight:700;letter-spacing:-.02em}
-.altude-wallet-ui .brand-mark{display:grid;width:24px;height:24px;flex:none;place-items:center;border:0;border-radius:0;background:transparent;color:var(--altude-ink,#071922)}
-.altude-wallet-ui .brand-mark svg{width:18px;height:18px}
+.altude-wallet-ui .brand{display:inline-flex;min-width:0;align-items:center;gap:10px;color:${brandToken('ink')};font-size:14px;font-weight:700;letter-spacing:-.02em}
+.altude-wallet-ui .brand-mark{display:grid;width:24px;height:24px;flex:none;place-items:center;border:0;border-radius:0;background:transparent;color:${brandToken('ink')}}
+.altude-wallet-ui .brand-mark-default::before{content:"";width:18px;height:18px;background:currentColor;mask:url("${walletBrandMark}") center/contain no-repeat}
 .altude-wallet-ui .brand-mark img{display:block;width:100%;height:100%;object-fit:contain}
 .altude-wallet-ui .header-actions{display:flex;gap:8px}
-.altude-wallet-ui .icon-button{display:grid;width:44px;height:44px;min-height:44px;margin:0;padding:0;place-items:center;border:1px solid var(--altude-line,#dce2e5);border-radius:50%;background:transparent;color:var(--altude-ink-2,#24404e);cursor:pointer}
-.altude-wallet-ui .icon-button:hover{background:var(--altude-line-soft,#edf0f1)}
+.altude-wallet-ui .icon-button{display:grid;width:44px;height:44px;min-height:44px;margin:0;padding:0;place-items:center;border:1px solid ${brandToken('line')};border-radius:50%;background:transparent;color:${brandToken('ink-2')};cursor:pointer}
+.altude-wallet-ui .icon-button:hover{background:${brandToken('line-soft')}}
 .altude-wallet-ui .icon-button svg{width:15px;height:15px}
 .altude-wallet-ui .content{display:flex;flex-direction:column;gap:20px}
-.altude-wallet-ui h2{margin:0;color:var(--altude-ink,#071922);font-size:24px;line-height:1.25;font-weight:700;letter-spacing:-.045em}
+.altude-wallet-ui h2{margin:0;color:${brandToken('ink')};font-size:24px;line-height:1.25;font-weight:700;letter-spacing:-.045em}
 .altude-wallet-ui .headline--hero h2{font-size:28px}
-.altude-wallet-ui p{margin:0;color:var(--altude-muted,#5d7079)}
+.altude-wallet-ui p{margin:0;color:${brandToken('muted')}}
 .altude-wallet-ui .headline{display:flex;flex-direction:column;gap:8px}
 .altude-wallet-ui .subtitle{font-size:14px;line-height:1.65}
-.altude-wallet-ui .sms-consent{display:flex;align-items:flex-start;gap:10px;color:var(--altude-muted,#5d7079);font-size:13px}
-.altude-wallet-ui .sms-consent input{width:20px;height:20px;min-height:20px;flex:none;margin:2px 0;accent-color:var(--altude-fuji,#084360)}
-.altude-wallet-ui .local-wallet{display:grid;gap:12px;padding:14px;border:1px solid var(--altude-line,#dce2e5);border-radius:12px}
-.altude-wallet-ui .local-wallet h3{margin:0;color:var(--altude-ink,#071922);font-size:14px}
+.altude-wallet-ui .sms-consent{display:flex;align-items:flex-start;gap:10px;color:${brandToken('muted')};font-size:13px}
+.altude-wallet-ui .sms-consent input{width:20px;height:20px;min-height:20px;flex:none;margin:2px 0;accent-color:${brandToken('fuji')}}
+.altude-wallet-ui .local-wallet{display:grid;gap:12px;padding:14px;border:1px solid ${brandToken('line')};border-radius:12px}
+.altude-wallet-ui .local-wallet h3{margin:0;color:${brandToken('ink')};font-size:14px}
 .altude-wallet-ui .local-wallet-return{display:grid;gap:8px}
-.altude-wallet-ui .local-wallet label{display:grid;gap:6px;color:var(--altude-ink,#071922);font-size:13px;font-weight:600}
-.altude-wallet-ui .local-wallet input{padding:10px;border:1px solid var(--altude-line,#dce2e5);border-radius:8px;font-weight:400}
+.altude-wallet-ui .local-wallet label{display:grid;gap:6px;color:${brandToken('ink')};font-size:13px;font-weight:600}
+.altude-wallet-ui .local-wallet input{padding:10px;border:1px solid ${brandToken('line')};border-radius:8px;font-weight:400}
 .altude-wallet-ui .local-handle{overflow-wrap:anywhere;user-select:all}
 .altude-wallet-ui .balance-form{display:grid;gap:8px}
-.altude-wallet-ui .balance-form label{display:grid;gap:6px;color:var(--altude-ink,#071922);font-size:13px;font-weight:600}
-.altude-wallet-ui .balance-form input{padding:10px;border:1px solid var(--altude-line,#dce2e5);border-radius:8px;font-weight:400}
-.altude-wallet-ui .magic{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:8px;padding:6px 6px 6px 12px;background:var(--altude-surface,#fff);border:1px solid var(--altude-line,#dce2e5);border-radius:12px}
-.altude-wallet-ui .field-icon{display:grid;place-items:center;color:var(--altude-muted,#5d7079)}
+.altude-wallet-ui .balance-form label{display:grid;gap:6px;color:${brandToken('ink')};font-size:13px;font-weight:600}
+.altude-wallet-ui .balance-form input{padding:10px;border:1px solid ${brandToken('line')};border-radius:8px;font-weight:400}
+.altude-wallet-ui .magic{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:8px;padding:6px 6px 6px 12px;background:${brandToken('surface')};border:1px solid ${brandToken('line')};border-radius:12px}
+.altude-wallet-ui .field-icon{display:grid;place-items:center;color:${brandToken('muted')}}
 .altude-wallet-ui .field-icon svg{width:17px;height:17px}
-.altude-wallet-ui input{width:100%;min-width:0;min-height:40px;padding:10px 2px;border:0;background:transparent;color:var(--altude-ink,#071922);font:inherit;font-size:16px;outline:none}
-.altude-wallet-ui input::placeholder{color:var(--altude-muted-2,#687b84)}
-.altude-wallet-ui .magic:focus-within{border-color:var(--altude-sky-600,#087da9);outline:2px solid var(--altude-sky-600,#087da9);outline-offset:2px}
-.altude-wallet-ui button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;margin:0;padding:12px 16px;border:1px solid transparent;border-radius:10px;background:var(--altude-fuji,#084360);color:#fff;font:600 14px/1.2 Manrope,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;transition:background 160ms ease,border-color 160ms ease,transform 160ms ease}
-.altude-wallet-ui button:hover:not(:disabled){background:var(--altude-sky-700,#084360)}
+.altude-wallet-ui input{width:100%;min-width:0;min-height:40px;padding:10px 2px;border:0;background:transparent;color:${brandToken('ink')};font:inherit;font-size:16px;outline:none}
+.altude-wallet-ui input::placeholder{color:${brandToken('muted-2')}}
+.altude-wallet-ui .magic:focus-within{border-color:${brandToken('sky-600')};outline:2px solid ${brandToken('sky-600')};outline-offset:2px}
+.altude-wallet-ui button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;margin:0;padding:12px 16px;border:1px solid transparent;border-radius:10px;background:${brandToken('fuji')};color:#fff;font:600 14px/1.2 Manrope,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;transition:background 160ms ease,border-color 160ms ease,transform 160ms ease}
+.altude-wallet-ui button:hover:not(:disabled){background:${brandToken('sky-700')}}
 .altude-wallet-ui button:active:not(:disabled){transform:translateY(1px)}
 .altude-wallet-ui button:disabled{opacity:.45;cursor:not-allowed}
-.altude-wallet-ui button.secondary{border-color:var(--altude-line,#dce2e5);background:var(--altude-surface,#fff);color:var(--altude-ink,#071922)}
-.altude-wallet-ui button.secondary:hover:not(:disabled){border-color:var(--altude-muted-2,#687b84);background:var(--altude-line-soft,#edf0f1)}
-.altude-wallet-ui .magic-cta{min-height:44px;padding:0 14px;border-radius:8px;background:var(--altude-brand-ink,#071922);color:var(--altude-offwhite,#efefef);font-size:13px}
+.altude-wallet-ui button.secondary{border-color:${brandToken('line')};background:${brandToken('surface')};color:${brandToken('ink')}}
+.altude-wallet-ui button.secondary:hover:not(:disabled){border-color:${brandToken('muted-2')};background:${brandToken('line-soft')}}
+.altude-wallet-ui .magic-cta{min-height:44px;padding:0 14px;border-radius:8px;background:${brandToken('brand-ink')};color:${brandToken('offwhite')};font-size:13px}
 .altude-wallet-ui .magic-cta svg{width:14px;height:14px;flex:none}
-.altude-wallet-ui .channel-switch-button{align-self:flex-start;min-height:44px;padding:8px 0;border:0;background:transparent;color:var(--altude-sky-700,#084360);font-size:13px}
+.altude-wallet-ui .channel-switch-button{align-self:flex-start;min-height:44px;padding:8px 0;border:0;background:transparent;color:${brandToken('sky-700')};font-size:13px}
 .altude-wallet-ui .channel-switch-button:hover:not(:disabled){background:transparent;text-decoration:underline}
-.altude-wallet-ui .divider{margin:-4px 0;text-align:center;color:var(--altude-muted,#5d7079);font-size:12px}
+.altude-wallet-ui .divider{margin:-4px 0;text-align:center;color:${brandToken('muted')};font-size:12px}
 .altude-wallet-ui .method-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(48px,1fr));gap:8px}
-.altude-wallet-ui .method-list button{min-width:0;min-height:48px;padding:12px;border-color:var(--altude-line,#dce2e5);background:var(--altude-surface,#fff);color:var(--altude-ink,#071922)}
-.altude-wallet-ui .method-list button:hover:not(:disabled){border-color:var(--altude-muted-2,#687b84);background:var(--altude-line-soft,#edf0f1)}
-.altude-wallet-ui .provider-glyph{display:grid;width:24px;height:24px;flex:none;place-items:center;color:var(--altude-ink,#071922);font-size:13px;font-weight:700}
+.altude-wallet-ui .method-list button{min-width:0;min-height:48px;padding:12px;border-color:${brandToken('line')};background:${brandToken('surface')};color:${brandToken('ink')}}
+.altude-wallet-ui .method-list button:hover:not(:disabled){border-color:${brandToken('muted-2')};background:${brandToken('line-soft')}}
+.altude-wallet-ui .provider-glyph{display:grid;width:24px;height:24px;flex:none;place-items:center;color:${brandToken('ink')};font-size:13px;font-weight:700}
 .altude-wallet-ui .provider-glyph svg{width:20px;height:20px}
 .altude-wallet-ui .method-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .altude-wallet-ui .passkey-glyph{background:transparent}
-.altude-wallet-ui .or-divider{display:flex;align-items:center;gap:12px;color:var(--altude-muted,#5d7079);font-size:12px}
-.altude-wallet-ui .or-divider:before,.altude-wallet-ui .or-divider:after{height:1px;flex:1;background:var(--altude-line,#dce2e5);content:""}
-.altude-wallet-ui .wallet-group{overflow:hidden;border:1px solid var(--altude-line,#dce2e5);border-radius:12px;background:var(--altude-surface,#fff)}
-.altude-wallet-ui .wallet-group-toggle{display:flex;width:100%;min-height:64px;align-items:center;justify-content:space-between;gap:12px;padding:14px;border:0;border-radius:0;background:transparent;color:var(--altude-ink,#071922);text-align:left}
-.altude-wallet-ui .wallet-group-toggle:hover:not(:disabled){background:var(--altude-line-soft,#edf0f1)}
+.altude-wallet-ui .or-divider{display:flex;align-items:center;gap:12px;color:${brandToken('muted')};font-size:12px}
+.altude-wallet-ui .or-divider:before,.altude-wallet-ui .or-divider:after{height:1px;flex:1;background:${brandToken('line')};content:""}
+.altude-wallet-ui .wallet-group{overflow:hidden;border:1px solid ${brandToken('line')};border-radius:12px;background:${brandToken('surface')}}
+.altude-wallet-ui .wallet-group-toggle{display:flex;width:100%;min-height:64px;align-items:center;justify-content:space-between;gap:12px;padding:14px;border:0;border-radius:0;background:transparent;color:${brandToken('ink')};text-align:left}
+.altude-wallet-ui .wallet-group-toggle:hover:not(:disabled){background:${brandToken('line-soft')}}
 .altude-wallet-ui .wallet-group-copy{display:grid;flex:1;gap:3px;text-align:left}
-.altude-wallet-ui .wallet-group-icon{display:grid;width:36px;height:36px;flex:none;place-items:center;border-radius:8px;background:var(--altude-line-soft,#edf0f1);color:var(--altude-ink,#071922)}
+.altude-wallet-ui .wallet-group-icon{display:grid;width:36px;height:36px;flex:none;place-items:center;border-radius:8px;background:${brandToken('line-soft')};color:${brandToken('ink')}}
 .altude-wallet-ui .wallet-group-icon svg{width:22px;height:22px}
 .altude-wallet-ui .wallet-group-title{font-size:14px;font-weight:600}
-.altude-wallet-ui .wallet-group-detail{color:var(--altude-muted,#5d7079);font-size:12px;font-weight:400;line-height:1.4}
-.altude-wallet-ui .wallet-group-chevron{display:grid;width:24px;height:24px;flex:none;place-items:center;color:var(--altude-muted,#5d7079)}
+.altude-wallet-ui .wallet-group-detail{color:${brandToken('muted')};font-size:12px;font-weight:400;line-height:1.4}
+.altude-wallet-ui .wallet-group-chevron{display:grid;width:24px;height:24px;flex:none;place-items:center;color:${brandToken('muted')}}
 .altude-wallet-ui .wallet-group-chevron svg{width:16px;height:16px;transition:transform 160ms ease}
 .altude-wallet-ui .wallet-group-toggle[aria-expanded="true"] .wallet-group-chevron svg{transform:rotate(180deg)}
 .altude-wallet-ui .wallet-provider-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 12px 12px}
 .altude-wallet-ui .wallet-provider-list[hidden]{display:none}
-.altude-wallet-ui .wallet-provider-card{min-width:0;min-height:100px;flex-direction:column;gap:6px;padding:14px 4px;border-color:var(--altude-line,#dce2e5);border-radius:8px;background:var(--altude-surface,#fff);color:var(--altude-ink,#071922)}
-.altude-wallet-ui .wallet-provider-card:hover:not(:disabled){border-color:var(--altude-muted-2,#687b84);background:var(--altude-line-soft,#edf0f1)}
-.altude-wallet-ui .wallet-provider-icon{display:grid;width:38px;height:38px;place-items:center;color:var(--altude-ink,#071922);font-size:14px;font-weight:700}
+.altude-wallet-ui .wallet-provider-card{min-width:0;min-height:100px;flex-direction:column;gap:6px;padding:14px 4px;border-color:${brandToken('line')};border-radius:8px;background:${brandToken('surface')};color:${brandToken('ink')}}
+.altude-wallet-ui .wallet-provider-card:hover:not(:disabled){border-color:${brandToken('muted-2')};background:${brandToken('line-soft')}}
+.altude-wallet-ui .wallet-provider-icon{display:grid;width:38px;height:38px;place-items:center;color:${brandToken('ink')};font-size:14px;font-weight:700}
 .altude-wallet-ui .wallet-provider-icon[data-provider="metamask"]{color:#b45c22}
 .altude-wallet-ui .wallet-provider-icon[data-provider="phantom"]{color:#7860d9}
 .altude-wallet-ui .wallet-provider-icon[data-provider="walletconnect"]{color:#2786f7}
 .altude-wallet-ui .wallet-provider-name{font-size:11px;font-weight:600}
-.altude-wallet-ui .wallet-provider-status{color:var(--altude-muted,#5d7079);font-size:10px;font-weight:500}
-.altude-wallet-ui .wallet-provider-status[data-available="false"]{color:var(--altude-muted,#5d7079)}
+.altude-wallet-ui .wallet-provider-status{color:${brandToken('muted')};font-size:10px;font-weight:500}
+.altude-wallet-ui .wallet-provider-status[data-available="false"]{color:${brandToken('muted')}}
 .altude-wallet-ui .otp-form{display:flex;flex-direction:column;gap:20px}
 .altude-wallet-ui .otp-fields{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-self:center;gap:clamp(4px,2cqi,8px);width:100%;max-width:316px;min-width:0;padding:8px 0}
-.altude-wallet-ui .otp-fields input{width:100%;min-width:0;height:52px;padding:0;border:1px solid var(--altude-line,#dce2e5);border-radius:8px;background:var(--altude-surface,#fff);font:20px/1 "DM Mono",monospace;text-align:center}
-.altude-wallet-ui .otp-fields input:focus{border-color:var(--altude-sky-600,#087da9);box-shadow:0 0 0 3px rgba(4,138,191,.12)}
-.altude-wallet-ui .otp-resend{display:flex;align-items:center;justify-content:center;gap:4px;color:var(--altude-muted,#5d7079);font-size:13px}
-.altude-wallet-ui .otp-resend button{min-height:44px;padding:4px;border:0;background:transparent;color:var(--altude-sky-700,#084360);font:inherit;font-weight:600}
+.altude-wallet-ui .otp-fields input{width:100%;min-width:0;height:52px;padding:0;border:1px solid ${brandToken('line')};border-radius:8px;background:${brandToken('surface')};font:20px/1 "DM Mono",monospace;text-align:center}
+.altude-wallet-ui .otp-fields input:focus{border-color:${brandToken('sky-600')};box-shadow:0 0 0 3px rgba(4,138,191,.12)}
+.altude-wallet-ui .otp-resend{display:flex;align-items:center;justify-content:center;gap:4px;color:${brandToken('muted')};font-size:13px}
+.altude-wallet-ui .otp-resend button{min-height:44px;padding:4px;border:0;background:transparent;color:${brandToken('sky-700')};font:inherit;font-weight:600}
 .altude-wallet-ui .otp-resend button:hover:not(:disabled){background:transparent;text-decoration:underline}
 .altude-wallet-ui .actions{display:flex;flex-direction:column;gap:8px}
 .altude-wallet-ui .actions button{width:100%;justify-content:flex-start}
-.altude-wallet-ui .status-card{padding:14px;border:1px solid var(--altude-line,#dce2e5);border-radius:12px;background:var(--altude-canvas,#efefef)}
-.altude-wallet-ui .status-label{margin-bottom:5px;color:var(--altude-muted,#5d7079);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
-.altude-wallet-ui .status{overflow-wrap:anywhere;color:var(--altude-ink,#071922);font-size:13px;font-weight:600}
-.altude-wallet-ui .note{padding:12px 14px;border:1px solid var(--altude-line,#dce2e5);border-radius:8px;background:var(--altude-selection,#eaf5fa);color:var(--altude-ink-2,#24404e);font-size:13px}
-.altude-wallet-ui .error{padding:12px 14px;border:1px solid rgba(166,38,45,.25);border-radius:8px;background:color-mix(in srgb,#a6262d 6%,var(--altude-surface,#fff));color:#a6262d;font-size:13px}
-.altude-wallet-ui .confirm{display:flex;flex-direction:column;gap:10px;margin-top:4px;padding:14px;border:1px solid var(--altude-line,#dce2e5);border-radius:12px;background:var(--altude-selection,#eaf5fa)}
-.altude-wallet-ui .confirm p{color:var(--altude-ink,#071922)}
+.altude-wallet-ui .status-card{padding:14px;border:1px solid ${brandToken('line')};border-radius:12px;background:${brandToken('canvas')}}
+.altude-wallet-ui .status-label{margin-bottom:5px;color:${brandToken('muted')};font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.altude-wallet-ui .status{overflow-wrap:anywhere;color:${brandToken('ink')};font-size:13px;font-weight:600}
+.altude-wallet-ui .note{padding:12px 14px;border:1px solid ${brandToken('line')};border-radius:8px;background:${brandToken('selection')};color:${brandToken('ink-2')};font-size:13px}
+.altude-wallet-ui .error{padding:12px 14px;border:1px solid rgba(166,38,45,.25);border-radius:8px;background:color-mix(in srgb,#a6262d 6%,${brandToken('surface')});color:#a6262d;font-size:13px}
+.altude-wallet-ui .confirm{display:flex;flex-direction:column;gap:10px;margin-top:4px;padding:14px;border:1px solid ${brandToken('line')};border-radius:12px;background:${brandToken('selection')}}
+.altude-wallet-ui .confirm p{color:${brandToken('ink')}}
 .altude-wallet-ui .login-state{display:flex;flex-direction:column;align-items:center;gap:20px;padding:16px 0;text-align:center}
 .altude-wallet-ui .login-state h2{font-size:24px}
-.altude-wallet-ui .login-state-copy{color:var(--altude-muted,#5d7079);font-size:14px;line-height:1.65;overflow-wrap:anywhere}
-.altude-wallet-ui .login-state-icon{display:grid;width:64px;height:64px;place-items:center;border:1px solid var(--altude-line,#dce2e5);border-radius:50%}
+.altude-wallet-ui .login-state-copy{color:${brandToken('muted')};font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.altude-wallet-ui .login-state-icon{display:grid;width:64px;height:64px;place-items:center;border:1px solid ${brandToken('line')};border-radius:50%}
 .altude-wallet-ui .login-state-icon svg{width:28px;height:28px}
 .altude-wallet-ui .login-error .login-state-icon{color:#a6262d}
 .altude-wallet-ui .login-retry{width:100%;min-height:48px;font-size:14px}
 .altude-wallet-ui .setup-orb{position:relative;display:grid;width:64px;height:64px;place-items:center}
-.altude-wallet-ui .setup-orb:before{width:14px;height:14px;border-radius:50%;background:var(--altude-sky-600,#087da9);content:""}
-.altude-wallet-ui .setup-orb:after{position:absolute;inset:4px;border:2px solid var(--altude-line,#dce2e5);border-top-color:var(--altude-sky-600,#087da9);border-radius:50%;animation:altude-wallet-spin 1s linear infinite;content:""}
+.altude-wallet-ui .setup-orb:before{width:14px;height:14px;border-radius:50%;background:${brandToken('sky-600')};content:""}
+.altude-wallet-ui .setup-orb:after{position:absolute;inset:4px;border:2px solid ${brandToken('line')};border-top-color:${brandToken('sky-600')};border-radius:50%;animation:altude-wallet-spin 1s linear infinite;content:""}
 .altude-wallet-ui .setup-copy p{font-size:14px}
-.altude-wallet-ui .setup-steps{display:grid;width:100%;gap:16px;padding:16px;border:1px solid var(--altude-line,#dce2e5);border-radius:12px;background:var(--altude-canvas,#efefef);text-align:left}
-.altude-wallet-ui .setup-step{display:flex;align-items:center;gap:12px;color:var(--altude-muted,#5d7079);font-size:13px}
-.altude-wallet-ui .setup-step-indicator{display:grid;width:22px;height:22px;flex:none;place-items:center;border-radius:50%;background:var(--altude-line-soft,#edf0f1);color:var(--altude-sky-700,#084360)}
+.altude-wallet-ui .setup-steps{display:grid;width:100%;gap:16px;padding:16px;border:1px solid ${brandToken('line')};border-radius:12px;background:${brandToken('canvas')};text-align:left}
+.altude-wallet-ui .setup-step{display:flex;align-items:center;gap:12px;color:${brandToken('muted')};font-size:13px}
+.altude-wallet-ui .setup-step-indicator{display:grid;width:22px;height:22px;flex:none;place-items:center;border-radius:50%;background:${brandToken('line-soft')};color:${brandToken('sky-700')}}
 .altude-wallet-ui .setup-step-indicator svg{width:14px;height:14px}
-.altude-wallet-ui .setup-step[data-state="active"]{color:var(--altude-ink,#071922);font-weight:600}
-.altude-wallet-ui .setup-step[data-state="active"] .setup-step-indicator{background:var(--altude-sky-600,#087da9);color:#fff}
-.altude-wallet-ui .setup-step[data-state="complete"] .setup-step-indicator{background:var(--altude-sky-100,#d8effa)}
+.altude-wallet-ui .setup-step[data-state="active"]{color:${brandToken('ink')};font-weight:600}
+.altude-wallet-ui .setup-step[data-state="active"] .setup-step-indicator{background:${brandToken('sky-600')};color:#fff}
+.altude-wallet-ui .setup-step[data-state="complete"] .setup-step-indicator{background:${brandToken('sky-100')}}
 .altude-wallet-ui .setup-step-spinner{width:10px;height:10px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:altude-wallet-spin .8s linear infinite}
 @keyframes altude-wallet-spin{to{transform:rotate(360deg)}}
 .altude-wallet-ui .account-identity{display:flex;align-items:center;gap:13px}
-.altude-wallet-ui .account-avatar{display:grid;width:48px;height:48px;flex:none;place-items:center;border-radius:12px;background:var(--altude-sky-100,#d8effa);color:var(--altude-brand-ink,#071922);font-size:18px;font-weight:700}
+.altude-wallet-ui .account-avatar{display:grid;width:48px;height:48px;flex:none;place-items:center;border-radius:12px;background:${brandToken('sky-100')};color:${brandToken('brand-ink')};font-size:18px;font-weight:700}
 .altude-wallet-ui .account-contact{display:grid;min-width:0;gap:6px}
-.altude-wallet-ui .account-contact strong{overflow-wrap:anywhere;color:var(--altude-ink,#071922);font-size:15px;font-weight:600}
-.altude-wallet-ui .account-protection{display:inline-flex;align-items:center;gap:6px;justify-self:start;color:var(--altude-muted,#5d7079);font-size:11px}
+.altude-wallet-ui .account-contact strong{overflow-wrap:anywhere;color:${brandToken('ink')};font-size:15px;font-weight:600}
+.altude-wallet-ui .account-protection{display:inline-flex;align-items:center;gap:6px;justify-self:start;color:${brandToken('muted')};font-size:11px}
 .altude-wallet-ui .account-protection svg{width:14px;height:14px}
-.altude-wallet-ui .account-card{display:grid;gap:0;padding:8px 16px;border:1px solid var(--altude-line,#dce2e5);border-radius:12px;background:var(--altude-canvas,#efefef)}
-.altude-wallet-ui .account-row{display:flex;flex-wrap:wrap;min-height:47px;align-items:center;justify-content:space-between;gap:8px 16px;padding:12px 0;border-bottom:1px solid var(--altude-line,#dce2e5);color:var(--altude-muted,#5d7079);font-size:13px}
+.altude-wallet-ui .account-card{display:grid;gap:0;padding:8px 16px;border:1px solid ${brandToken('line')};border-radius:12px;background:${brandToken('canvas')}}
+.altude-wallet-ui .account-row{display:flex;flex-wrap:wrap;min-height:47px;align-items:center;justify-content:space-between;gap:8px 16px;padding:12px 0;border-bottom:1px solid ${brandToken('line')};color:${brandToken('muted')};font-size:13px}
 .altude-wallet-ui .account-row:last-child{border-bottom:0}
 .altude-wallet-ui .account-row-label{flex:0 0 auto}
-.altude-wallet-ui .account-row-value{display:inline-flex;min-width:0;align-items:center;justify-content:flex-end;gap:7px;color:var(--altude-ink,#071922);font-weight:600;text-align:right}
-.altude-wallet-ui .address-copy{min-width:44px;min-height:44px;padding:6px;border:0;background:transparent;color:var(--altude-ink,#071922);font:13px "DM Mono",monospace}
-.altude-wallet-ui .address-copy:hover:not(:disabled){background:transparent;color:var(--altude-sky-700,#084360)}
+.altude-wallet-ui .account-row-value{display:inline-flex;min-width:0;align-items:center;justify-content:flex-end;gap:7px;color:${brandToken('ink')};font-weight:600;text-align:right}
+.altude-wallet-ui .address-copy{min-width:44px;min-height:44px;padding:6px;border:0;background:transparent;color:${brandToken('ink')};font:13px "DM Mono",monospace}
+.altude-wallet-ui .address-copy:hover:not(:disabled){background:transparent;color:${brandToken('sky-700')}}
 .altude-wallet-ui .address-copy svg,.altude-wallet-ui .account-explorer svg{width:14px;height:14px}
-.altude-wallet-ui .recovery-status{color:var(--altude-ink-2,#24404e);font-size:11px}
-.altude-wallet-ui .account-explorer{display:inline-flex;align-items:center;gap:6px;color:var(--altude-sky-700,#084360);font-size:13px;font-weight:600;text-decoration:none}
+.altude-wallet-ui .recovery-status{color:${brandToken('ink-2')};font-size:11px}
+.altude-wallet-ui .account-explorer{display:inline-flex;align-items:center;gap:6px;color:${brandToken('sky-700')};font-size:13px;font-weight:600;text-decoration:none}
 .altude-wallet-ui .account-explorer:hover{text-decoration:underline;text-underline-offset:3px}
 .altude-wallet-ui .account-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.altude-wallet-ui .account-actions button{min-height:44px;padding:12px;border-color:var(--altude-line,#dce2e5);background:var(--altude-surface,#fff);color:var(--altude-ink,#071922);font-size:13px}
+.altude-wallet-ui .account-actions button{min-height:44px;padding:12px;border-color:${brandToken('line')};background:${brandToken('surface')};color:${brandToken('ink')};font-size:13px}
 .altude-wallet-ui .account-actions button svg{width:17px;height:17px;flex:0 0 auto}
-.altude-wallet-ui .account-help{margin-top:-8px;color:var(--altude-muted,#5d7079);font-size:11px;text-align:center}
-.altude-wallet-ui .trust-row{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;padding-top:16px;border-top:1px solid var(--altude-line-soft,#edf0f1);color:var(--altude-muted,#5d7079);font-size:11px;line-height:1.6}
+.altude-wallet-ui .account-help{margin-top:-8px;color:${brandToken('muted')};font-size:11px;text-align:center}
+.altude-wallet-ui .trust-row{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;padding-top:16px;border-top:1px solid ${brandToken('line-soft')};color:${brandToken('muted')};font-size:11px;line-height:1.6}
 .altude-wallet-ui .trust-row span{display:inline-flex;align-items:flex-start;gap:8px}
 .altude-wallet-ui .trust-row svg{width:14px;height:14px;flex:none;margin-top:2px}
-.altude-wallet-ui .footer{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:24px;padding-top:16px;border-top:1px solid var(--altude-line-soft,#edf0f1);color:var(--altude-muted,#5d7079)}
+.altude-wallet-ui .footer{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:24px;padding-top:16px;border-top:1px solid ${brandToken('line-soft')};color:${brandToken('muted')}}
 .altude-wallet-ui .footer svg{width:12px;height:12px}
-.altude-wallet-ui .footer span{color:var(--altude-muted,#5d7079);font-size:11px}
+.altude-wallet-ui .footer span{color:${brandToken('muted')};font-size:11px}
 .altude-wallet-ui .footer strong{font-family:Montserrat,system-ui,sans-serif;letter-spacing:.06em}
 .altude-wallet-ui .legal-links{display:flex;justify-content:center;gap:14px;margin-top:8px}
-.altude-wallet-ui .legal-links a{color:var(--altude-muted,#5d7079);font-size:11px;text-decoration:underline;text-underline-offset:2px}
-.altude-wallet-ui .legal-links a:hover{color:var(--altude-sky-700,#084360)}
-.altude-wallet-ui button:focus-visible,.altude-wallet-ui input:focus-visible,.altude-wallet-ui a:focus-visible{outline:2px solid var(--altude-sky-600,#087da9);outline-offset:2px}
+.altude-wallet-ui .legal-links a{color:${brandToken('muted')};font-size:11px;text-decoration:underline;text-underline-offset:2px}
+.altude-wallet-ui .legal-links a:hover{color:${brandToken('sky-700')}}
+.altude-wallet-ui button:focus-visible,.altude-wallet-ui input:focus-visible,.altude-wallet-ui a:focus-visible{outline:2px solid ${brandToken('sky-600')};outline-offset:2px}
 @container(max-width:300px){.altude-wallet-ui .magic{grid-template-columns:24px minmax(0,1fr)}.altude-wallet-ui .magic-cta{grid-column:1/-1;width:100%}.altude-wallet-ui .wallet-provider-list{grid-template-columns:repeat(2,minmax(0,1fr))}.altude-wallet-ui .account-actions{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){.altude-wallet-ui *,.altude-wallet-ui *::before,.altude-wallet-ui *::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 `
@@ -321,8 +326,7 @@ export function mountWalletUI(
       logo.referrerPolicy = 'no-referrer'
       mark.append(logo)
     } else {
-      mark.innerHTML =
-        '<svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><rect width="8.7" height="8.7"/><rect x="8.7" y="8.7" width="8.7" height="8.7"/></svg>'
+      mark.classList.add('brand-mark-default')
     }
     const brandName = document.createElement('span')
     brandName.textContent = options.walletUi?.branding?.appName?.trim() || 'Altude'
@@ -990,17 +994,18 @@ export function mountWalletUI(
         accountRow('On-chain', () => {
           const value = document.createElement('span')
           value.className = 'account-row-value'
-          if (address) {
+          const network = wallet.network
+          if (address && network) {
             const explorer = document.createElement('a')
             explorer.className = 'account-explorer'
-            explorer.href = getExplorerAddressUrl(address, wallet.network)
+            explorer.href = getExplorerAddressUrl(address, network)
             explorer.target = '_blank'
             explorer.rel = 'noopener noreferrer'
-            explorer.textContent = `View ${networkLabel(wallet.network)} explorer`
+            explorer.textContent = `View ${networkLabel(network)} explorer`
             explorer.append(createIcon('external'))
             value.append(explorer)
           } else {
-            value.textContent = networkLabel(wallet.network)
+            value.textContent = wallet.clusterName ?? (network ? networkLabel(network) : 'Unavailable')
           }
           return value
         }),
@@ -1041,7 +1046,7 @@ export function mountWalletUI(
         walletActions.append(button('Protect with passkey', () => run(() => wallet.protectWithPasskey()), true))
       }
       walletActions.append(
-        button('Lock wallet', () => { wallet.lock(); }, true),
+        button('Lock wallet', () => run(() => wallet.lock()), true),
         button('Create token account', requestProvisioning, true, provisioningRequested || provisioning.size > 0),
       )
       content.append(walletActions)
@@ -1109,7 +1114,8 @@ export function mountWalletUI(
         confirmation.setAttribute('role', 'group')
         confirmation.setAttribute('aria-label', `Token account confirmation ${request.id}`)
         const summary = document.createElement('p')
-        summary.textContent = `Create token accounts on ${request.network === 'mainnet-beta' ? 'mainnet' : request.network} for ${request.tokens.length > 0 ? request.tokens.join(', ') : 'the configured tokens'}?`
+        const cluster = request.cluster?.name ?? request.network ?? 'unavailable'
+        summary.textContent = `Create token accounts on ${cluster === 'mainnet-beta' ? 'mainnet' : cluster} for ${request.tokens.length > 0 ? request.tokens.join(', ') : 'the configured tokens'}?`
         confirmation.append(
           summary,
           button('Confirm and create', () => submitProvisioning(request.id), false, provisioningSubmitting.has(request.id)),
@@ -1134,7 +1140,7 @@ export function mountWalletUI(
             ? `Confirm transfer of ${amount} lamports to ${transaction.intent.recipient}?`
             : `Confirm transfer of ${amount} base units of ${transaction.intent.mint} to ${transaction.intent.recipient}?`
         const network = document.createElement('p')
-        network.textContent = `Network: ${transaction.intent.network ?? 'unavailable'}`
+        network.textContent = `Network: ${transaction.cluster?.name ?? transaction.intent.network ?? 'unavailable'}`
         confirmation.append(
           summary,
           network,
@@ -1552,11 +1558,11 @@ function abbreviateAddress(address: string): string {
   return `${address.slice(0, 4)}…${address.slice(-4)}`
 }
 
-function networkLabel(network: AltudeWallet['network']): string {
+function networkLabel(network: NonNullable<AltudeWallet['network']>): string {
   return network === 'mainnet-beta' ? 'mainnet' : network
 }
 
-function getExplorerAddressUrl(address: string, network: AltudeWallet['network']): string {
+function getExplorerAddressUrl(address: string, network: NonNullable<AltudeWallet['network']>): string {
   const url = new URL(`https://explorer.solana.com/address/${encodeURIComponent(address)}`)
   if (network !== 'mainnet-beta') url.searchParams.set('cluster', network)
   return url.toString()

@@ -32,6 +32,7 @@ import {
   getRequestHeapFrameInstruction,
   getTransferSolInstruction,
 } from './solana.js'
+import { assertExpectedCluster } from './client.js'
 import type {
   ConfigResponse,
   SendTransactionResponse,
@@ -58,6 +59,8 @@ export interface SendOptions {
   onDispatch?: () => void
   /** Fail closed if authoritative transaction config differs from the approved cluster. */
   expectedNetwork?: SolanaNetwork
+  /** Stable API cluster ID approved for this operation. */
+  expectedClusterId?: number
   /** Sender wallet address (base58). Mirrors Android SDK `SendOptions.account`. */
   account?: string
   /** Recipient address (base58). Mirrors Android SDK `SendOptions.toAddress`. */
@@ -99,6 +102,7 @@ export interface CreateAccountOptions {
   beforeDispatch?: () => void
   onDispatch?: () => void
   expectedNetwork?: SolanaNetwork
+  expectedClusterId?: number
   /** Wallet address for token account ownership. Must match the signer when provided. */
   account?: string
   /** Token mints for ATAs to create. Defaults to WSOL when omitted or empty. */
@@ -331,12 +335,17 @@ export class AltudeGasStation {
    * sign a transaction before handing it to the relay.
    */
   async send(options: SendOptions): Promise<SendTransactionResponse> {
+    const constrained = options.expectedNetwork !== undefined || options.expectedClusterId !== undefined
+    const check = (config: ConfigResponse) => {
+      assertExpectedCluster(config, options.expectedClusterId)
+      assertExpectedNetwork(config, options.expectedNetwork)
+    }
     if (options.signedTransaction) {
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+      if (constrained) check(await this.getConfig(true))
       return this.client.sendTransaction({
         transaction: options.signedTransaction,
         ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
+        ...(options.expectedClusterId === undefined ? {} : { expectedClusterId: options.expectedClusterId }),
         ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
         ...(options.onDispatch && { onDispatch: options.onDispatch }),
         ...(options.commitment !== undefined && { commitment: options.commitment }),
@@ -356,7 +365,7 @@ export class AltudeGasStation {
 
     const execute = async (): Promise<SendTransactionResponse> => {
       const config = await this.getConfig()
-      assertExpectedNetwork(config, options.expectedNetwork)
+      check(config)
       const rpc = await this.getRpcClient()
       const feePayer = config.FeePayer as unknown as Address
       const sourceSigner = this.#toTransactionSigner(
@@ -421,8 +430,7 @@ export class AltudeGasStation {
           ],
         })
         // 3) Partial sign with source signer(s).
-        if (options.expectedNetwork)
-          assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+        if (constrained) check(await this.getConfig(true))
         signedTransaction = await transactionToBase64WithSigners(transaction)
       } else {
         const transferInstruction = getTransferSolInstruction({
@@ -441,17 +449,16 @@ export class AltudeGasStation {
           latestBlockhash,
         })
         // 3) Partial sign with source signer(s).
-        if (options.expectedNetwork)
-          assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+        if (constrained) check(await this.getConfig(true))
         signedTransaction = await transactionToBase64WithSigners(transaction)
       }
 
       // 4) Relay broadcast request.
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+      if (constrained) check(await this.getConfig(true))
       return this.client.sendTransaction({
         transaction: signedTransaction,
         ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
+        ...(options.expectedClusterId === undefined ? {} : { expectedClusterId: options.expectedClusterId }),
         ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
         ...(options.onDispatch && { onDispatch: options.onDispatch }),
         ...(options.commitment !== undefined && { commitment: options.commitment }),
@@ -486,9 +493,14 @@ export class AltudeGasStation {
       throw new Error('createAccount() account must match signer.address when account is provided.')
     }
 
+    const constrained = options.expectedNetwork !== undefined || options.expectedClusterId !== undefined
+    const check = (config: ConfigResponse) => {
+      assertExpectedCluster(config, options.expectedClusterId)
+      assertExpectedNetwork(config, options.expectedNetwork)
+    }
     const execute = async (): Promise<CreateAccountResponse> => {
       const config = await this.getConfig(options.expectedNetwork ? true : undefined)
-      assertExpectedNetwork(config, options.expectedNetwork)
+      check(config)
       const rpc = await this.getRpcClient()
       const owner = this.#toTransactionSigner(signerToUse)
       const ownerAddress = owner.address as unknown as Address
@@ -509,8 +521,7 @@ export class AltudeGasStation {
       const missingTokenAccounts = tokenAccounts.filter(({ exists }) => !exists)
 
       if (missingTokenAccounts.length === 0) {
-        if (options.expectedNetwork)
-          assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+        if (constrained) check(await this.getConfig(true))
         options.beforeDispatch?.()
         return {
           Signature: '',
@@ -572,14 +583,13 @@ export class AltudeGasStation {
         latestBlockhash,
       })
 
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+      if (constrained) check(await this.getConfig(true))
       const signedTransaction = await transactionToBase64WithSigners(transaction)
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+      if (constrained) check(await this.getConfig(true))
       return this.client.createAccount({
         signedTransaction,
         ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
+        ...(options.expectedClusterId === undefined ? {} : { expectedClusterId: options.expectedClusterId }),
         ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
         ...(options.onDispatch && { onDispatch: options.onDispatch }),
       })

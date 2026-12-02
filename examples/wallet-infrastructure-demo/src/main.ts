@@ -38,16 +38,17 @@ class DemoGasStation extends AltudeGasStation {
       Token: 'simulated-only',
       TokenExpiration: null,
       RpcEnvironment: 'devnet',
+      ClusterId: 1,
     }
   }
 
   private async simulate(
     signer: GaslessTransactionSigner | undefined,
     details: Record<string, unknown>,
-    expectedNetwork?: string,
+    expectedClusterId?: number,
     beforeDispatch?: () => void,
   ): Promise<string> {
-    if (expectedNetwork && expectedNetwork !== 'devnet') throw new Error('Simulated network is devnet.')
+    if (expectedClusterId !== 1) throw new Error('Approval does not match the simulated cluster.')
     const sign = signer?.signTransactionMessage ?? signer?.sign
     if (!sign || !signer) throw new Error('Simulation requires a transaction signer.')
     const message = new TextEncoder().encode(JSON.stringify({
@@ -70,7 +71,7 @@ class DemoGasStation extends AltudeGasStation {
       recipient: options.toAddress ?? options.to,
       amount: options.amount,
       token: options.token ?? null,
-    }, options.expectedNetwork, options.beforeDispatch)
+    }, options.expectedClusterId, options.beforeDispatch)
     return {
       Signature: signature,
       Status: 'Success',
@@ -88,7 +89,7 @@ class DemoGasStation extends AltudeGasStation {
     const signature = await this.simulate(selectedSigner, {
       operation: 'provision',
       tokens: options.tokens ?? [],
-    }, options.expectedNetwork, options.beforeDispatch)
+    }, options.expectedClusterId, options.beforeDispatch)
     return {
       Signature: signature,
       Status: 'Success',

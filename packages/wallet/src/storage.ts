@@ -1,6 +1,7 @@
 import { AltudeWalletError } from './errors.js'
 import type {
   SessionTokenStore,
+  StoredWalletSession,
   WalletStore,
   WalletStoreCreateResult,
   WalletStoreRecord,
@@ -177,22 +178,26 @@ export class IndexedDbWalletStore implements WalletStore {
 }
 
 export class MemorySessionTokenStore implements SessionTokenStore {
-  #token: string | null = null
+  readonly #sessions = new Map<string, StoredWalletSession>()
 
-  get(): Promise<string | null> {
-    return Promise.resolve(this.#token)
+  get(scope: string): Promise<StoredWalletSession | null> {
+    return Promise.resolve(this.#sessions.get(scope) ?? null)
   }
 
-  set(token: string): Promise<void> {
-    this.#token = token
-    return Promise.resolve()
-  }
-
-  clear(): Promise<void> {
-    this.#token = null
-    return Promise.resolve()
+  update(
+    scope: string,
+    update: (current: StoredWalletSession | null) => StoredWalletSession | null,
+  ): Promise<StoredWalletSession | null> {
+    return Promise.resolve().then(() => {
+      const next = update(this.#sessions.get(scope) ?? null)
+      if (next) this.#sessions.set(scope, next)
+      else this.#sessions.delete(scope)
+      return next
+    })
   }
 }
+
+const browserGlobals: { navigator?: Partial<Navigator> } = globalThis
 
 export class BrowserSessionTokenStore implements SessionTokenStore {
   readonly #storage: Storage
@@ -211,17 +216,49 @@ export class BrowserSessionTokenStore implements SessionTokenStore {
     this.#key = key
   }
 
-  get(): Promise<string | null> {
-    return Promise.resolve(this.#storage.getItem(this.#key))
+  async get(scope: string): Promise<StoredWalletSession | null> {
+    const key = this.#scopedKey(scope)
+    const locks = browserGlobals.navigator?.locks
+    return locks ? locks.request(key, { mode: 'shared' }, () => this.#read(key)) : this.#read(key)
   }
 
-  set(token: string): Promise<void> {
-    this.#storage.setItem(this.#key, token)
-    return Promise.resolve()
+  async update(
+    scope: string,
+    update: (current: StoredWalletSession | null) => StoredWalletSession | null,
+  ): Promise<StoredWalletSession | null> {
+    const key = this.#scopedKey(scope)
+    const write = () => {
+      const current = this.#read(key)
+      const next = update(current)
+      if (next !== current) {
+        if (next) this.#storage.setItem(key, JSON.stringify(next))
+        else this.#storage.removeItem(key)
+      }
+      return next
+    }
+    // Serialize across browser contexts as well when a shared Storage is supplied.
+    const locks = browserGlobals.navigator?.locks
+    return locks ? locks.request(key, write) : write()
   }
 
-  clear(): Promise<void> {
-    this.#storage.removeItem(this.#key)
-    return Promise.resolve(undefined)
+  #scopedKey(scope: string): string {
+    return `altude.wallet.session.v2:${JSON.stringify([this.#key, scope])}`
+  }
+
+  #read(key: string): StoredWalletSession | null {
+    // Unscoped legacy keys are deliberately never read, even with a custom key prefix.
+    const value = this.#storage.getItem(key)
+    if (value === null) return null
+    const record = JSON.parse(value) as Partial<StoredWalletSession> | null
+    if (
+      !record || typeof record.id !== 'string' || !record.id ||
+      typeof record.token !== 'string' || !record.token ||
+      (record.appId !== undefined && (typeof record.appId !== 'string' || !record.appId)) ||
+      (record.lockId !== undefined && typeof record.lockId !== 'string') ||
+      (record.state !== 'restorable' && record.state !== 'locked' && record.state !== 'revocation-only')
+    ) {
+      throw new AltudeWalletError('SESSION', 'Stored wallet session is invalid. Clear this app’s session storage before signing in again.')
+    }
+    return record as StoredWalletSession
   }
 }
