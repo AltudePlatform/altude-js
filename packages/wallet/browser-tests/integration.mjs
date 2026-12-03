@@ -565,7 +565,7 @@ async function testDemo(browser) {
     ]
     assert.equal(evidence.confirmations.length, 3)
     for (const { result, payload } of messages) {
-      const message = JSON.stringify({ domain: 'altude-wallet-demo-simulation-v1', network: 'devnet', signer: evidence.address, ...payload })
+      const message = JSON.stringify({ domain: 'altude-wallet-demo-simulation-v1', network: 'devnet', solanaClusterId: 1, signer: evidence.address, ...payload })
       assert.equal(verifyEd25519(evidence.address, Buffer.from(message), Buffer.from(result.Signature ?? result.signature, 'base64')), true)
       assert.match(result.Message ?? result.message, /Simulated/)
     }
@@ -716,7 +716,7 @@ async function runCompletenessAcceptance(browser, origin) {
       deriveKey: async () => new Uint8Array(32).fill(7),
     }
     window.localGas = {
-      getConfig: async () => ({ RpcEnvironment: window.authoritativeNetwork }),
+      getConfig: async () => ({ RpcEnvironment: window.authoritativeNetwork, SolanaClusterId: 7 }),
       getBalance: async (options) => { window.balanceTokens.push(options.token); return { uiAmount: 7 } },
       createAccount: async () => { window.relayCalls++; return { Status: 'Success', Signature: '', Message: 'Account already exists' } },
       send: async (options) => {
@@ -725,7 +725,7 @@ async function runCompletenessAcceptance(browser, origin) {
         const signature = await options.sourceSigner.signTransactionMessage(bytes)
         options.beforeDispatch?.()
         window.transferSignature = Array.from(signature)
-        window.transferOptions = { account: options.account, recipient: options.toAddress, amount: options.amount, network: options.expectedNetwork }
+        window.transferOptions = { account: options.account, recipient: options.toAddress, amount: options.amount, network: options.expectedNetwork, cluster: options.expectedSolanaClusterId }
         return { Status: 'Success', Signature: 'synthetic-transfer' }
       },
     }
@@ -735,6 +735,11 @@ async function runCompletenessAcceptance(browser, origin) {
     })
     window.testMount(window.localWallet, { authMethods: { passkey: true } })
   })
+  const mark = await root.locator('.brand-mark img').evaluate(async (img) => {
+    await img.decode()
+    return { width: img.naturalWidth, inline: img.src.startsWith('data:image/png;base64,') }
+  })
+  assert.ok(mark.inline && mark.width > 0, 'managed fallback mark decodes without an external request')
   await root.getByRole('button', { name: 'Create local wallet', exact: true }).click()
   await root.locator('.local-handle').waitFor()
   const local = await page.evaluate(async () => {
@@ -757,6 +762,7 @@ async function runCompletenessAcceptance(browser, origin) {
   await root.getByRole('button', { name: 'Unlock with passkey', exact: true }).click()
   await root.getByRole('button', { name: 'Create token account', exact: true }).click()
   await root.getByRole('button', { name: 'Confirm and create', exact: true }).waitFor()
+  await root.getByText('Cluster: 7', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.relayCalls), 0, 'provisioning needs separate explicit approval')
   await root.getByRole('button', { name: 'Cancel', exact: true }).click()
   assert.equal(await page.evaluate(() => window.relayCalls), 0)
@@ -772,6 +778,7 @@ async function runCompletenessAcceptance(browser, origin) {
   const transaction = root.getByRole('group', { name: /^Transaction confirmation/ })
   await transaction.waitFor()
   await transaction.getByText('Network: devnet', { exact: true }).waitFor()
+  await transaction.getByText('Cluster: 7', { exact: true }).waitFor()
   await transaction.getByRole('button', { name: 'Cancel', exact: true }).click()
   assert.equal(await page.evaluate(() => window.transactionOutcome), 'TRANSACTION')
   await page.evaluate(() => {
@@ -802,7 +809,7 @@ async function runCompletenessAcceptance(browser, origin) {
     options: window.transferOptions,
   }))
   assert.equal(completed.result.signature, 'synthetic-transfer')
-  assert.deepEqual(completed.options, { account: local.state.address, recipient: 'Vote111111111111111111111111111111111111111', amount: 3, network: 'devnet' })
+  assert.deepEqual(completed.options, { account: local.state.address, recipient: 'Vote111111111111111111111111111111111111111', amount: 3, network: 'devnet', cluster: 7 })
   assert.equal(verifyEd25519(local.state.address, Buffer.from('synthetic approved transfer'), Buffer.from(completed.signature)), true)
   assert.equal(await page.evaluate(() => window.relayCalls), 2)
   await page.evaluate(async () => {
@@ -828,7 +835,7 @@ async function runCompletenessAcceptance(browser, origin) {
   await testConnectBeforeRestore(page)
   await testRealRelayCancellation(page)
   await testRealRelayLock(page)
-  await testRealRelayNetworkChange(page)
+  await testRealRelayClusterChange(page)
   await testIframeSources(page, origin)
   await testLegacySocialOutcomes(page)
   await page.close()
@@ -868,16 +875,16 @@ async function testManagedSignOutRetry(page, localHandle) {
     const restored = page.waitForResponse('https://signout.example.test/api/EmbeddedWallet/session')
     await page.evaluate(async () => {
       const sdk = window.AltudeWalletSDK
-      window.signOutTokens = new sdk.MemorySessionTokenStore()
-      window.signOutWallet = new sdk.AltudeWallet({
+      window.signOutConfig = {
         apiKey: 'acceptance', apiBaseUrl: 'https://signout.example.test',
-        auth: {}, sessionTokenStore: window.signOutTokens,
+        auth: {}, sessionTokenStore: new sdk.BrowserSessionTokenStore(sessionStorage, 'managed-signout-test'),
         passkeys: window.localPasskeys, gasStation: window.localGas,
         externalWallets: [{
           id: 'phantom', label: 'Phantom',
           connect: async () => ({ chain: 'solana', address: 'Vote111111111111111111111111111111111111111' }),
         }],
-      })
+      }
+      window.signOutWallet = new sdk.AltudeWallet(window.signOutConfig)
       await window.signOutWallet.connect({
         accessToken: 'synthetic-provider-token', identityKey: 'managed-signout-user',
       })
@@ -900,17 +907,29 @@ async function testManagedSignOutRetry(page, localHandle) {
     assert.equal(await retry.isEnabled(), true)
     assert.equal(await page.evaluate(() => window.signOutTransaction), 'SESSION', 'failed sign-out cancels approval')
     assert.equal(await root.getByRole('group', { name: /^Transaction confirmation/ }).count(), 0)
-    assert.equal(await page.evaluate(() => window.signOutTokens.get()), 'managed-signout-token')
+    assert.equal(await page.evaluate(async () => {
+      const sdk = window.AltudeWalletSDK
+      window.signOutWallet = new sdk.AltudeWallet({
+        ...window.signOutConfig,
+        sessionTokenStore: new sdk.BrowserSessionTokenStore(sessionStorage, 'managed-signout-test'),
+      })
+      const restore = await window.signOutWallet.restoreSession().then(() => 'restored', (error) => error.code)
+      window.testMount(window.signOutWallet, {
+        authMethods: { passkey: true, externalWallets: ['phantom'] },
+      })
+      return restore
+    }), 'SESSION')
     assert.equal(await page.evaluate(() => window.signOutWallet.state.status), 'disconnected')
     // The UI recovery must not bypass the retained-session custody guards.
     assert.equal(await page.evaluate(async () => {
       try { await window.signOutWallet.connectExternalWallet('phantom'); return 'connected' }
       catch (error) { return error.code }
     }), 'SESSION')
+    await retry.waitFor({ state: 'visible' })
     online = true
     await retry.click()
     await root.getByRole('heading', { name: 'Sign in to Altude', exact: true }).waitFor()
-    assert.equal(await page.evaluate(() => window.signOutTokens.get()), null)
+    assert.equal(await page.evaluate(async () => (await window.signOutWallet.restoreSession()).status), 'disconnected')
     assert.equal(await retry.count(), 0)
     if (custody === 'external') {
       await root.getByRole('button', { name: /Connect a Web3 wallet/ }).click()
@@ -1071,10 +1090,12 @@ async function testRealRelayCancellation(page) {
         FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
         RpcUrl: 'https://rpc-acceptance.example.test',
         Token: 'synthetic-rpc-token', TokenExpiration: null, RpcEnvironment: 'devnet',
+        SolanaClusterId: 7,
       }) })
-    } else if (path.toLowerCase() === '/api/transaction/send') {
+    } else if (path.toLowerCase() === '/api/transaction/send/cluster-bound') {
       relayCount++
       assert.equal(request.method(), 'POST')
+      assert.equal(request.postDataJSON().ExpectedSolanaClusterId, 7)
       assert.ok(Object.values(request.postDataJSON()).some((value) => typeof value === 'string' && value.length > 40), 'real facade must relay a signed transaction')
       await route.fulfill({ status: 401, headers: cors, body: 'expired synthetic authorization' })
     } else throw new Error(`Unexpected relay request ${path}`)
@@ -1154,9 +1175,10 @@ async function testRealRelayLock(page) {
           return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({
             FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
             RpcUrl: rpc, Token: 'synthetic-lock-token', TokenExpiration: null, RpcEnvironment: 'devnet',
+            SolanaClusterId: 7,
           }) })
         }
-        assert.equal(path, operation === 'transfer' ? '/api/transaction/send' : '/api/account/create')
+        assert.equal(path, operation === 'transfer' ? '/api/transaction/send/cluster-bound' : '/api/account/create/cluster-bound')
         assert.equal(request.method(), 'POST')
         relayCount++
         return route.fulfill({ status: 401, headers: cors, body: 'synthetic expired authorization' })
@@ -1257,11 +1279,11 @@ async function testRealRelayLock(page) {
   }
 }
 
-async function testRealRelayNetworkChange(page) {
+async function testRealRelayClusterChange(page) {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }
   for (const operation of ['transfer', 'provision']) {
     let relayCount = 0
-    const configNetworks = []
+    const configClusters = []
     const rpcMethods = []
     const base = `https://network-${operation}.example.test`
     const rpc = `https://rpc-network-${operation}.example.test`
@@ -1271,16 +1293,18 @@ async function testRealRelayNetworkChange(page) {
       assert.equal(request.headers()['x-api-key'], `network-${operation}`)
       const path = new URL(request.url()).pathname.toLowerCase()
       if (path === '/api/transaction/config') {
-        const network = relayCount ? 'mainnet-beta' : 'devnet'
-        configNetworks.push(network)
+        const cluster = relayCount ? 8 : 7
+        configClusters.push(cluster)
         await route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({
           FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
-          RpcUrl: rpc, Token: 'synthetic-network-token', TokenExpiration: null, RpcEnvironment: network,
+          RpcUrl: rpc, Token: 'synthetic-network-token', TokenExpiration: null,
+          RpcEnvironment: 'devnet', SolanaClusterId: cluster,
         }) })
       } else {
-        assert.equal(path, operation === 'transfer' ? '/api/transaction/send' : '/api/account/create')
+        assert.equal(path, operation === 'transfer' ? '/api/transaction/send/cluster-bound' : '/api/account/create/cluster-bound')
         relayCount++
         const body = request.postDataJSON()
+        assert.equal(body.ExpectedSolanaClusterId, 7)
         const signed = body.SignedTransaction ?? body.signedTransaction
         assert.equal(typeof signed, 'string')
         assert.ok(Buffer.from(signed, 'base64').length > 100, 'actual facade must submit a signed transaction')
@@ -1319,9 +1343,11 @@ async function testRealRelayNetworkChange(page) {
         await wallet.connect({ identityKey: `network-refresh-${operation}`, accessToken: 'synthetic' })
         let approval
         let confirmedNetwork
+        let confirmedCluster
         wallet.onEvent((event) => {
           if (event.type === 'transaction:confirmation' || event.type === 'provisioning:confirmation') {
             confirmedNetwork = event.type === 'transaction:confirmation' ? event.intent.network : event.network
+            confirmedCluster = event.solanaClusterId
             const promise = event.type === 'transaction:confirmation'
               ? wallet.approveTransaction(event.id) : wallet.approveProvisioning(event.id)
             approval = promise.then(() => ({ success: true }), (error) => ({ code: error.code, message: error.message }))
@@ -1331,15 +1357,16 @@ async function testRealRelayNetworkChange(page) {
           ? wallet.requestTransaction({ kind: 'sol-transfer', recipient: 'Vote111111111111111111111111111111111111111', amount: 1 })
           : wallet.createAccount(['So11111111111111111111111111111111111111112'])
         const outcome = await request.then(() => ({ success: true }), (error) => ({ code: error.code, message: error.message }))
-        return { confirmedNetwork, outcome, approval: await approval }
+        return { confirmedNetwork, confirmedCluster, outcome, approval: await approval }
       }, { operation, base })
       assert.equal(evidence.confirmedNetwork, 'devnet')
+      assert.equal(evidence.confirmedCluster, 7)
       assert.equal(evidence.outcome.code, 'RPC_ERROR')
       assert.equal(evidence.approval.code, 'RPC_ERROR')
-      assert.match(evidence.outcome.message, /environment changed/i)
-      assert.equal(relayCount, 1, `${operation}: no retry or fallback after refreshed network changes`)
-      assert.equal(configNetworks.at(-1), 'mainnet-beta')
-      assert.ok(configNetworks.includes('devnet'))
+      assert.match(evidence.outcome.message, /approved Altude cluster/i)
+      assert.equal(relayCount, 1, `${operation}: no retry after a same-network cluster remap`)
+      assert.equal(configClusters.at(-1), 8)
+      assert.ok(configClusters.includes(7))
       assert.ok(rpcMethods.includes('getLatestBlockhash'))
       if (operation === 'provision') assert.ok(rpcMethods.includes('getAccountInfo'))
     } finally {

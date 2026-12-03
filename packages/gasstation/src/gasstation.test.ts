@@ -89,21 +89,24 @@ describe('approval network binding', () => {
     expect(relay).not.toHaveBeenCalled()
   })
 
-  it('does not report provisioning success from existing accounts after a network change', async () => {
+  it.each([
+    { change: 'network', refresh: { RpcEnvironment: 'devnet' } },
+    { change: 'cluster', refresh: { SolanaClusterId: 8 } },
+  ])('does not report provisioning success after a $change change', async ({ change, refresh }) => {
     const gs = new AltudeGasStation()
-    const config = await gs.getConfig()
+    const config = { ...await gs.getConfig(), SolanaClusterId: 7 }
     vi.spyOn(gs, 'getConfig')
       .mockResolvedValueOnce(config)
-      .mockResolvedValue({ ...config, RpcEnvironment: 'devnet' })
+      .mockResolvedValue({ ...config, ...refresh })
     const relay = vi.spyOn(gs.client, 'createAccount')
     const signer = { address: TEST_COUNTERPARTY, signTransactionMessage: vi.fn() }
     vi.spyOn(gs, 'getRpcClient').mockResolvedValue({
       rpc: { getAccountInfo: () => ({ send: () => Promise.resolve({ value: {} }) }) },
       rpcSubscriptions: {},
     } as never)
-    await expect(gs.createAccount({ signer, expectedNetwork: 'mainnet-beta' })).rejects.toThrow(
-      'network',
-    )
+    await expect(gs.createAccount({
+      signer, expectedNetwork: 'mainnet-beta', expectedSolanaClusterId: 7,
+    })).rejects.toThrow(change)
     expect(signer.signTransactionMessage).not.toHaveBeenCalled()
     expect(relay).not.toHaveBeenCalled()
   })

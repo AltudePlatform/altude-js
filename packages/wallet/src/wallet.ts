@@ -19,6 +19,7 @@ import type {
   ExternalWalletProvider,
   ExternalWalletProviderId,
   WalletIdentityToken,
+  SessionTokenRecord,
   WalletSession,
   WalletState,
   WalletTransactionIntent,
@@ -31,10 +32,13 @@ function base64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
 }
 
+type StoredWalletSession = Exclude<SessionTokenRecord, { status: 'empty' }>
+
 interface EmbeddedActiveWallet {
   mode: 'embedded'
   identityKey: string
   session: WalletSession | null
+  sessionId?: string
   localOnly?: boolean
   address: string
   protection: WalletState['protection']
@@ -51,8 +55,14 @@ interface ExternalActiveWallet {
 
 type ActiveWallet = EmbeddedActiveWallet | ExternalActiveWallet
 
+interface ApprovedRoute {
+  readonly network: NonNullable<AltudeWalletConfig['network']>
+  readonly solanaClusterId: number
+}
+
 interface PendingTransaction {
   intent: WalletTransactionIntentSnapshot
+  route: ApprovedRoute
   walletMode: ActiveWallet['mode']
   identityKey?: string
   providerId?: ExternalWalletProviderId
@@ -68,7 +78,7 @@ interface PendingProvisioning {
   identityKey: string
   address: string
   tokens: readonly string[]
-  network: NonNullable<AltudeWalletConfig['network']>
+  route: ApprovedRoute
   submitting: boolean
   dispatched: boolean
   cancelled?: Error
@@ -80,6 +90,7 @@ export class AltudeWallet {
   readonly #auth: WalletAuthProvider
   readonly #api: EmbeddedWalletApi
   readonly #sessionTokens: NonNullable<AltudeWalletConfig['sessionTokenStore']>
+  readonly #sessionScope: Promise<string>
   readonly #vault: WalletVault
   readonly #gasStation: AltudeGasStation
   #network: NonNullable<AltudeWalletConfig['network']>
@@ -99,6 +110,7 @@ export class AltudeWallet {
   #lifecycleGeneration = 0
   #lockGeneration = 0
   #signOutRetryRequired = false
+  #revocationSessionId: string | undefined
   #signOutInProgress = false
   #sessionTokenQueue: Promise<void> = Promise.resolve()
 
@@ -108,6 +120,13 @@ export class AltudeWallet {
     this.#crypto = config.crypto ?? globalThis.crypto
     this.#api = new EmbeddedWalletApi(config.apiKey, config.apiBaseUrl, config.fetch)
     this.#sessionTokens = config.sessionTokenStore ?? new MemorySessionTokenStore()
+    const deployment = new URL(config.apiBaseUrl).toString().replace(/\/$/, '')
+    const app = config.auth.browserBroker
+    this.#sessionScope = app
+      ? Promise.resolve(JSON.stringify([deployment, 'broker', app.appId]))
+      : this.#crypto.subtle
+          .digest('SHA-256', new TextEncoder().encode(config.apiKey))
+          .then((digest) => JSON.stringify([deployment, 'api-key', base64(new Uint8Array(digest))]))
     this.#vault = new WalletVault({
       ...(config.store ? { store: config.store } : {}),
       passkeys: this.#passkeys,
@@ -211,9 +230,9 @@ export class AltudeWallet {
         'Disconnect the active wallet before creating a local wallet.',
       )
     const generation = ++this.#lifecycleGeneration
-    const token = await this.#withSessionTokens(generation, () => this.#sessionTokens.get())
+    const session = await this.#readSession(generation)
     if (!this.#isCurrentLifecycle(generation)) return this.state
-    if (token)
+    if (session)
       throw new AltudeWalletError(
         'SESSION',
         'Sign out of the existing API session before creating a local wallet.',
@@ -263,9 +282,9 @@ export class AltudeWallet {
     const generation = ++this.#lifecycleGeneration
     this.#browserKeyGenerations.set(identityKey, generation)
     try {
-      const token = await this.#withSessionTokens(generation, () => this.#sessionTokens.get())
+      const session = await this.#readSession(generation)
       if (!this.#isCurrentLifecycle(generation)) return this.state
-      if (token)
+      if (session)
         throw new AltudeWalletError(
           'SESSION',
           'Sign out of the existing API session before opening a local wallet.',
@@ -353,6 +372,10 @@ export class AltudeWallet {
     const value = identifier.trim()
     if (!value)
       throw new AltudeWalletError('INVALID_INPUT', 'Enter an email address or phone number.')
+    const generation = this.#lifecycleGeneration
+    await this.#readSession(generation)
+    this.#assertNoSignOutRetry()
+    if (!this.#isCurrentLifecycle(generation)) return
     await this.#auth.startOtp(channel, value)
   }
 
@@ -410,31 +433,50 @@ export class AltudeWallet {
   ): Promise<WalletState> {
     this.#assertNoSignOutRetry()
     const generation = ++this.#lifecycleGeneration
-    let identity: WalletIdentityToken
+    let result: [WalletIdentityToken, SessionTokenRecord | undefined]
     try {
-      identity = await authenticate()
+      // Start provider authentication in the click turn so popup adapters keep user activation.
+      const authentication = authenticate()
+      const stored = this.#readSessionRecord(generation).then((record) => {
+        if (this.#isCurrentLifecycle(generation)) this.#assertRestorable(record)
+        return record
+      })
+      result = await Promise.all([authentication, stored])
     } catch (error) {
       if (!this.#isCurrentLifecycle(generation)) return this.state
       throw error
     }
     if (!this.#isCurrentLifecycle(generation)) return this.state
-    return this.connect(identity)
+    return this.#connect(result[0], generation, result[1])
   }
 
   async connect(identity: WalletIdentityToken): Promise<WalletState> {
     this.#assertNoSignOutRetry()
+    const generation = ++this.#lifecycleGeneration
+    const previous = await this.#readSessionRecord(generation)
+    if (!this.#isCurrentLifecycle(generation)) return this.state
+    this.#assertRestorable(previous)
+    return this.#connect(identity, generation, previous)
+  }
+
+  async #connect(
+    identity: WalletIdentityToken,
+    generation: number,
+    previous: SessionTokenRecord | undefined,
+  ): Promise<WalletState> {
     if (this.#active?.mode === 'external') {
       throw new AltudeWalletError(
         'SESSION',
         'Disconnect the external wallet before signing in to an embedded wallet.',
       )
     }
-    const generation = ++this.#lifecycleGeneration
     this.#assertIdentity(identity)
-    if (identity.broker) return this.#connectBrowser(identity, generation)
+    if (identity.broker) return this.#connectBrowser(identity, generation, previous)
+    if (this.#auth.browserBroker)
+      throw new AltudeWalletError('AUTHENTICATION', 'A browser broker identity ticket is required for this application.')
     this.#browserKeyGenerations.set(identity.identityKey, generation)
     try {
-      return await this.#connectLegacy(identity, generation)
+      return await this.#connectLegacy(identity, generation, previous)
     } finally {
       if (this.#browserKeyGenerations.get(identity.identityKey) === generation) {
         this.#browserKeyGenerations.delete(identity.identityKey)
@@ -445,6 +487,7 @@ export class AltudeWallet {
   async #connectLegacy(
     identity: WalletIdentityToken & { accessToken: string },
     generation: number,
+    previous: SessionTokenRecord | undefined,
   ): Promise<WalletState> {
     let address: string
     this.#emit({ type: 'setup:progress', stage: 'securing-device' })
@@ -512,11 +555,13 @@ export class AltudeWallet {
       this.#lockStaleIdentity(identity.identityKey)
       return this.state
     }
+    let sessionId: string
     try {
       this.#emit({ type: 'setup:progress', stage: 'finishing' })
-      await this.#withSessionTokens(generation, () => this.#sessionTokens.set(token))
+      sessionId = await this.#publishSession(generation, previous, token)
     } catch (error) {
-      this.#lockStaleIdentity(identity.identityKey)
+      if (this.#isCurrentLifecycle(generation)) this.#vault.lock(identity.identityKey)
+      else this.#lockStaleIdentity(identity.identityKey)
       throw error
     }
     if (!this.#isCurrentLifecycle(generation)) {
@@ -527,6 +572,7 @@ export class AltudeWallet {
       mode: 'embedded',
       identityKey: identity.identityKey,
       session: { user },
+      sessionId,
       address,
       protection,
     })
@@ -534,7 +580,11 @@ export class AltudeWallet {
     return this.state
   }
 
-  async #connectBrowser(identity: WalletIdentityToken, generation: number): Promise<WalletState> {
+  async #connectBrowser(
+    identity: WalletIdentityToken,
+    generation: number,
+    previous: SessionTokenRecord | undefined,
+  ): Promise<WalletState> {
     const broker = identity.broker
     if (!broker || broker.walletAccessVersion !== 1 || !broker.appId) {
       throw new AltudeWalletError('CONFIGURATION', 'Browser wallet access binding v1 is required.')
@@ -556,7 +606,10 @@ export class AltudeWallet {
       this.#emit({ type: 'setup:progress', stage: 'connecting-account' })
       const appId = await this.#api.browserAppId()
       current()
-      if (appId !== broker.appId) {
+      if (
+        appId !== broker.appId ||
+        (this.#auth.browserBroker && this.#auth.browserBroker.appId !== appId)
+      ) {
         throw new AltudeWalletError(
           'AUTHENTICATION',
           'The browser identity belongs to a different application.',
@@ -637,7 +690,7 @@ export class AltudeWallet {
       await this.#vault.associateServerUser(localIdentity, result.userId)
       current()
       this.#emit({ type: 'setup:progress', stage: 'finishing' })
-      await this.#withSessionTokens(generation, () => this.#sessionTokens.set(result.token))
+      const sessionId = await this.#publishSession(generation, previous, result.token, result.appId)
       current()
       this.#replaceActive({
         mode: 'embedded',
@@ -645,6 +698,7 @@ export class AltudeWallet {
         address,
         protection,
         session: { user: result.user, appId: result.appId, userId: result.userId },
+        sessionId,
       })
       this.#emit({ type: 'state', state: this.state })
       return this.state
@@ -762,9 +816,9 @@ export class AltudeWallet {
 
   async #connectExternalWallet(provider: ExternalWalletProvider): Promise<WalletState> {
     const generation = ++this.#lifecycleGeneration
-    const token = await this.#withSessionTokens(generation, () => this.#sessionTokens.get())
+    const session = await this.#readSession(generation)
     if (!this.#isCurrentLifecycle(generation)) return this.state
-    if (token) {
+    if (session) {
       throw new AltudeWalletError(
         'SESSION',
         'Sign out of the existing API session before connecting an external wallet.',
@@ -821,50 +875,61 @@ export class AltudeWallet {
 
   async restoreSession(): Promise<WalletState> {
     this.#assertNoSignOutRetry()
-    if (this.#signOutInProgress)
-      throw new AltudeWalletError('SESSION', 'Wait for sign-out to finish before restoring a session.')
     const generation = ++this.#lifecycleGeneration
     const lockGeneration = this.#lockGeneration
     const lockedIdentity =
       this.#active?.mode === 'embedded' && !this.#vault.isUnlocked(this.#active.identityKey)
         ? this.#active.identityKey
         : undefined
-    const token = await this.#withSessionTokens(generation, () => this.#sessionTokens.get())
+    const stored = await this.#readSession(generation)
     if (!this.#isCurrentLifecycle(generation)) return this.state
-    if (!token) {
-      if (this.#active?.mode === 'embedded' && this.#active.session) {
-        this.#vault.lock(this.#active.identityKey)
-        this.#active = null
-        this.#cancelPendingTransactions('Wallet session is no longer available.')
-        this.#emit({ type: 'state', state: this.state })
-      }
+    if (!stored) {
+      this.#dropSession('Wallet session is no longer available.')
       return this.state
+    }
+    if (stored.appId) {
+      let appId: string
+      try {
+        appId = await this.#api.browserAppId()
+      } catch (error) {
+        if (!(await this.#matchingSession(generation, stored.sessionId))) return this.state
+        throw error
+      }
+      if (!(await this.#matchingSession(generation, stored.sessionId))) return this.state
+      if (appId !== stored.appId)
+        throw new AltudeWalletError('SESSION', 'The stored wallet session belongs to a different application.')
     }
     let session: WalletSession | null
     try {
-      session = await this.#api.getSession(token)
+      session = await this.#api.getSession(stored.token)
     } catch (error) {
-      if (!this.#isCurrentLifecycle(generation)) return this.state
+      if (!(await this.#matchingSession(generation, stored.sessionId))) return this.state
       throw error
     }
     if (!this.#isCurrentLifecycle(generation)) return this.state
     if (!session) {
-      await this.#withSessionTokens(generation, () => this.#sessionTokens.clear())
+      const latest = await this.#updateSession(generation, (current) =>
+        current && current.status !== 'empty' && current.status !== 'revocation-only' &&
+        current.sessionId === stored.sessionId
+          ? { status: 'empty', revision: current.revision + 1 }
+          : current,
+      )
       if (!this.#isCurrentLifecycle(generation)) return this.state
-      this.#vault.lock()
-      this.#active = null
-      this.#cancelPendingTransactions('Wallet session expired before transaction approval.')
-      this.#emit({ type: 'state', state: this.state })
+      this.#assertRestorable(latest)
+      this.#dropSession('Wallet session expired before transaction approval.')
       return this.state
     }
+    const currentSession = await this.#matchingSession(generation, stored.sessionId)
+    if (!currentSession) return this.state
+    if (session.appId !== stored.appId)
+      throw new AltudeWalletError('SESSION', 'The restored wallet session does not match the stored application.')
     let restoringIdentity: string | undefined
     try {
       let record: Awaited<ReturnType<WalletVault['findByServerUserId']>>
       try {
         if (session.appId && session.userId) {
-          const appId = await this.#api.browserAppId()
-          if (!this.#isCurrentLifecycle(generation)) return this.state
-          if (appId !== session.appId || !session.user.walletAddress) {
+          const appId = session.appId
+          if (!session.user.walletAddress) {
             throw new AltudeWalletError(
               'SESSION',
               'The restored wallet session belongs to a different application or has no registered address.',
@@ -907,6 +972,7 @@ export class AltudeWallet {
       this.#browserKeyGenerations.set(record.identityKey, generation)
       if (
         record.protection === 'device-local' &&
+        currentSession.status !== 'locked' &&
         lockedIdentity !== record.identityKey &&
         lockGeneration === this.#lockGeneration
       ) {
@@ -925,11 +991,26 @@ export class AltudeWallet {
         this.#lockStaleIdentity(record.identityKey)
         return this.state
       }
-      if (lockGeneration !== this.#lockGeneration) this.#vault.lock(record.identityKey)
+      let latest: StoredWalletSession | undefined
+      try {
+        latest = await this.#matchingSession(generation, stored.sessionId)
+      } catch (error) {
+        if (this.#isCurrentLifecycle(generation)) this.#vault.lock(record.identityKey)
+        throw error
+      }
+      if (!this.#isCurrentLifecycle(generation)) {
+        this.#lockStaleIdentity(record.identityKey)
+        return this.state
+      }
+      if (!latest || latest.status === 'locked' || lockGeneration !== this.#lockGeneration) {
+        this.#vault.lock(record.identityKey)
+      }
+      if (!latest) return this.state
       this.#replaceActive({
         mode: 'embedded',
         identityKey: record.identityKey,
         session,
+        sessionId: stored.sessionId,
         address: record.publicKey,
         protection: record.protection,
       })
@@ -945,32 +1026,42 @@ export class AltudeWallet {
   }
 
   async unlockWithPasskey(): Promise<WalletState> {
-    const active = this.#requireEmbeddedActive()
-    const generation = this.#lifecycleGeneration
-    await this.#vault.unlockWithPasskey(active.identityKey)
-    if (
-      this.#signOutInProgress ||
-      generation !== this.#lifecycleGeneration ||
-      active !== this.#active
-    ) {
-      this.#vault.lock(active.identityKey)
-      throw new AltudeWalletError('SESSION', 'The wallet changed before it could be unlocked.')
-    }
-    this.#emit({ type: 'state', state: this.state })
-    return this.state
+    return this.#unlockSession(true)
   }
 
   async unlock(): Promise<WalletState> {
+    return this.#unlockSession(false)
+  }
+
+  async #unlockSession(usePasskey: boolean): Promise<WalletState> {
     const active = this.#requireEmbeddedActive()
     const generation = this.#lifecycleGeneration
-    await this.#vault.unlock(active.identityKey)
-    if (
-      this.#signOutInProgress ||
-      generation !== this.#lifecycleGeneration ||
-      active !== this.#active
-    ) {
-      this.#vault.lock(active.identityKey)
-      throw new AltudeWalletError('SESSION', 'The wallet changed before it could be unlocked.')
+    const lockGeneration = this.#lockGeneration
+    const before = active.sessionId ? await this.#matchingSession(generation, active.sessionId) : undefined
+    const changed = () =>
+      !this.#isCurrentLifecycle(generation) || lockGeneration !== this.#lockGeneration || active !== this.#active
+    const unlockError = () => new AltudeWalletError('SESSION', 'The wallet changed before it could be unlocked.')
+    if (changed() || (active.sessionId && !before)) throw unlockError()
+    try {
+      if (usePasskey) await this.#vault.unlockWithPasskey(active.identityKey)
+      else await this.#vault.unlock(active.identityKey)
+      if (changed()) throw unlockError()
+      if (before) {
+        const latest = await this.#updateSession(generation, (current) =>
+          !changed() && current?.revision === before.revision && current.status === 'locked'
+            ? { ...current, status: 'active', revision: current.revision + 1 }
+            : current,
+        )
+        this.#assertRestorable(latest)
+        if (
+          changed() || latest?.status !== 'active' || latest.sessionId !== before.sessionId ||
+          latest.revision !== before.revision + (before.status === 'locked' ? 1 : 0)
+        ) throw unlockError()
+      }
+    } catch (error) {
+      if (this.#isCurrentLifecycle(generation)) this.#vault.lock(active.identityKey)
+      else this.#lockStaleIdentity(active.identityKey)
+      throw error
     }
     this.#emit({ type: 'state', state: this.state })
     return this.state
@@ -998,6 +1089,8 @@ export class AltudeWallet {
   async #performSignOut(): Promise<void> {
     const generation = ++this.#lifecycleGeneration
     const active = this.#active
+    const targetSession = active?.mode === 'embedded' ? active.sessionId : this.#revocationSessionId
+    this.#revocationSessionId = targetSession
     const identityKey = active?.mode === 'embedded' ? active.identityKey : undefined
     if (active?.mode === 'external') {
       this.#pendingExternalCleanup.add(active.provider)
@@ -1009,11 +1102,27 @@ export class AltudeWallet {
     let failed = false
     let failure: unknown
     try {
-      const token = await this.#withSessionTokens(generation, () => this.#sessionTokens.get())
+      const pending = await this.#updateSession(generation, (current) => {
+        if (targetSession && (current?.status === 'empty' || current?.sessionId !== targetSession))
+          return current
+        if (!current || current.status === 'empty') {
+          // A tombstone invalidates login exchanges already in flight, even when no session existed.
+          return { status: 'empty', revision: (current?.revision ?? 0) + 1 }
+        }
+        if (current.status === 'revocation-only') return current
+        return { ...current, status: 'revocation-only', revision: current.revision + 1 }
+      })
       if (!this.#isCurrentLifecycle(generation)) return
-      if (token) await this.#api.signOut(token)
-      if (!this.#isCurrentLifecycle(generation)) return
-      await this.#withSessionTokens(generation, () => this.#sessionTokens.clear())
+      if (pending?.status === 'revocation-only' && (!targetSession || pending.sessionId === targetSession)) {
+        this.#revocationSessionId = pending.sessionId
+        await this.#api.signOut(pending.token)
+        await this.#updateSession(generation, (current) =>
+          current?.status === 'revocation-only' && current.sessionId === pending.sessionId
+            ? { status: 'empty', revision: current.revision + 1 }
+            : current,
+        )
+      }
+      this.#revocationSessionId = undefined
     } catch (error) {
       failed = true
       failure = error
@@ -1052,21 +1161,22 @@ export class AltudeWallet {
     const active = this.#requireActive()
     const generation = this.#lifecycleGeneration
     const lockGeneration = this.#lockGeneration
-    const network = await this.#approvedNetwork()
+    const route = await this.#approvedRoute()
     if (active.mode === 'embedded' && lockGeneration !== this.#lockGeneration)
       throw new AltudeWalletError('WALLET_LOCKED', 'Wallet locked before transaction confirmation.')
     if (generation !== this.#lifecycleGeneration || active !== this.#active)
       throw new AltudeWalletError('SESSION', 'The wallet changed before transaction confirmation.')
-    if (snapshot.network && snapshot.network !== network)
+    if (snapshot.network && snapshot.network !== route.network)
       throw new AltudeWalletError(
         'INVALID_INPUT',
         'The approved network does not match the authoritative RPC environment.',
       )
-    const approvedSnapshot = Object.freeze({ ...snapshot, network })
+    const approvedSnapshot = Object.freeze({ ...snapshot, network: route.network })
     const id = this.#newId()
     const result = new Promise<WalletTransactionResult>((resolve, reject) => {
       this.#pendingTransactions.set(id, {
         intent: approvedSnapshot,
+        route,
         walletMode: active.mode,
         ...(active.mode === 'embedded' ? { identityKey: active.identityKey } : {}),
         ...(active.mode === 'external' ? { providerId: active.providerId } : {}),
@@ -1077,7 +1187,10 @@ export class AltudeWallet {
         reject,
       })
     })
-    this.#emit(Object.freeze({ type: 'transaction:confirmation', id, intent: approvedSnapshot }))
+    this.#emit(Object.freeze({
+      type: 'transaction:confirmation', id, intent: approvedSnapshot,
+      solanaClusterId: route.solanaClusterId,
+    }))
     return result
   }
 
@@ -1090,7 +1203,7 @@ export class AltudeWallet {
     pending.submitting = true
     try {
       const active = this.#requireActive()
-      await this.#approvedNetwork(pending.intent.network)
+      await this.#approvedRoute(pending.route)
       if (
         active.mode !== pending.walletMode ||
         active.address !== pending.address ||
@@ -1119,11 +1232,11 @@ export class AltudeWallet {
           ? {
               signTransactionMessage: async (txBytes: Uint8Array) => {
                 this.#assertNotCancelled(pending)
-                await this.#approvedNetwork(pending.intent.network)
+                await this.#approvedRoute(pending.route)
                 this.#assertNotCancelled(pending)
                 const signature = await signTransactionMessage.call(signer, txBytes)
                 this.#assertNotCancelled(pending)
-                await this.#approvedNetwork(pending.intent.network)
+                await this.#approvedRoute(pending.route)
                 this.#assertNotCancelled(pending)
                 return signature
               },
@@ -1133,11 +1246,11 @@ export class AltudeWallet {
           ? {
               sign: async (txBytes: Uint8Array) => {
                 this.#assertNotCancelled(pending)
-                await this.#approvedNetwork(pending.intent.network)
+                await this.#approvedRoute(pending.route)
                 this.#assertNotCancelled(pending)
                 const signature = await sign.call(signer, txBytes)
                 this.#assertNotCancelled(pending)
-                await this.#approvedNetwork(pending.intent.network)
+                await this.#approvedRoute(pending.route)
                 this.#assertNotCancelled(pending)
                 return signature
               },
@@ -1149,7 +1262,8 @@ export class AltudeWallet {
           this.#assertNotCancelled(pending)
         },
         onDispatch: () => { pending.dispatched = true },
-        ...(pending.intent.network ? { expectedNetwork: pending.intent.network } : {}),
+        expectedNetwork: pending.route.network,
+        expectedSolanaClusterId: pending.route.solanaClusterId,
         sourceSigner: cancellableSigner,
         account: active.address,
         toAddress: pending.intent.recipient,
@@ -1212,7 +1326,7 @@ export class AltudeWallet {
     const snapshot = Object.freeze(tokens.length ? [...tokens] : [WRAPPED_SOL_MINT_ADDRESS])
     for (const token of snapshot) assertSolanaAddress(token, 'Token mint')
     await this.#vault.getSigner(active.identityKey)
-    const network = await this.#approvedNetwork()
+    const route = await this.#approvedRoute()
     assertNotAborted()
     if (lockGeneration !== this.#lockGeneration)
       throw new AltudeWalletError('WALLET_LOCKED', 'Wallet locked before provisioning confirmation.')
@@ -1225,7 +1339,7 @@ export class AltudeWallet {
           identityKey: active.identityKey,
           address: active.address,
           tokens: snapshot,
-          network,
+          route,
           submitting: false,
           dispatched: false,
           resolve,
@@ -1239,7 +1353,7 @@ export class AltudeWallet {
     signal?.addEventListener('abort', abort, { once: true })
     try {
       this.#emit(
-        Object.freeze({ type: 'provisioning:confirmation', id, tokens: snapshot, network }),
+        Object.freeze({ type: 'provisioning:confirmation', id, tokens: snapshot, ...route }),
       )
       return await result
     } finally {
@@ -1265,7 +1379,7 @@ export class AltudeWallet {
     }
     try {
       check()
-      await this.#approvedNetwork(pending.network)
+      await this.#approvedRoute(pending.route)
       const signer = await this.#vault.getSigner(pending.identityKey)
       const sign = signer.signTransactionMessage
       if (!sign)
@@ -1276,16 +1390,17 @@ export class AltudeWallet {
         onDispatch: () => { pending.dispatched = true },
         account: pending.address,
         tokens: [...pending.tokens],
-        expectedNetwork: pending.network,
+        expectedNetwork: pending.route.network,
+        expectedSolanaClusterId: pending.route.solanaClusterId,
         signer: {
           address: signer.address,
           signTransactionMessage: async (bytes) => {
             check()
-            await this.#approvedNetwork(pending.network)
+            await this.#approvedRoute(pending.route)
             check()
             const signature = await sign(bytes)
             check()
-            await this.#approvedNetwork(pending.network)
+            await this.#approvedRoute(pending.route)
             check()
             return signature
           },
@@ -1386,7 +1501,20 @@ export class AltudeWallet {
     return history.data.find((entry) => entry.signature === signature) ?? null
   }
 
-  lock(): void {
+  lock(): Promise<void> {
+    const active = this.#active
+    const sessionId = active?.mode === 'embedded' ? active.sessionId : undefined
+    const persist = !active || sessionId !== undefined
+    const pending = persist
+      ? this.#updateSession(undefined, (current) =>
+          (current?.status === 'active' || current?.status === 'locked') &&
+          (!sessionId || current.sessionId === sessionId)
+            ? { ...current, status: 'locked', revision: current.revision + 1 }
+            : current,
+        ).then(() => undefined)
+      : Promise.resolve()
+    // Managed UI callers already lock locally and may not await the durable write.
+    void pending.catch(() => undefined)
     if (this.#active?.mode === 'embedded') {
       this.#lockGeneration++
       this.#vault.lock(this.#active.identityKey)
@@ -1396,6 +1524,7 @@ export class AltudeWallet {
       this.#vault.lock()
     }
     this.#emit({ type: 'state', state: this.state })
+    return pending
   }
 
   #requireActive(): ActiveWallet {
@@ -1468,6 +1597,8 @@ export class AltudeWallet {
   }
 
   #assertNoSignOutRetry(): void {
+    if (this.#signOutInProgress)
+      throw new AltudeWalletError('SESSION', 'Wait for sign-out to finish before starting or restoring a wallet session.')
     if (this.#signOutRetryRequired)
       throw new AltudeWalletError('SESSION', 'Retry sign-out before starting or restoring a wallet session.')
   }
@@ -1498,17 +1629,18 @@ export class AltudeWallet {
     return network
   }
 
-  async #approvedNetwork(
-    expected?: AltudeWalletConfig['network'],
-  ): Promise<NonNullable<AltudeWalletConfig['network']>> {
+  async #approvedRoute(expected?: ApprovedRoute): Promise<ApprovedRoute> {
     const config = await this.#gasStation.getConfig(true)
     const network = this.#networkFromConfig(config.RpcEnvironment)
-    if (expected && network !== expected)
+    const solanaClusterId = config.SolanaClusterId
+    if (typeof solanaClusterId !== 'number' || !Number.isSafeInteger(solanaClusterId) || solanaClusterId <= 0)
+      throw new AltudeWalletError('INVALID_RESPONSE', 'Transaction config did not return a valid SolanaClusterId.')
+    if (expected && (expected.network !== network || expected.solanaClusterId !== solanaClusterId))
       throw new AltudeWalletError(
         'TRANSACTION',
-        'The authoritative RPC environment changed after approval. Review the network again.',
+        'The authoritative RPC route changed after approval. Review the network and cluster again.',
       )
-    return network
+    return expected ?? { network, solanaClusterId }
   }
 
   #isCurrentLifecycle(generation: number): boolean {
@@ -1522,15 +1654,82 @@ export class AltudeWallet {
     }
   }
 
-  #withSessionTokens<T>(generation: number, operation: () => Promise<T>): Promise<T | undefined> {
-    const pending = this.#sessionTokenQueue.then(async () => {
-      if (!this.#isCurrentLifecycle(generation)) return undefined
-      return operation()
-    })
-    this.#sessionTokenQueue = pending.then(
-      () => undefined,
-      () => undefined,
+  #readSessionRecord(generation: number): Promise<SessionTokenRecord | undefined> {
+    return this.#withSessionStore(generation, (scope) => this.#sessionTokens.get(scope))
+  }
+
+  #updateSession(
+    generation: number | undefined,
+    update: (record: SessionTokenRecord | undefined) => SessionTokenRecord | undefined,
+  ): Promise<SessionTokenRecord | undefined> {
+    return this.#withSessionStore(generation, (scope) => this.#sessionTokens.update(scope, (record) =>
+      generation === undefined || this.#isCurrentLifecycle(generation) ? update(record) : record,
+    ))
+  }
+
+  async #readSession(generation: number): Promise<StoredWalletSession | undefined> {
+    const record = await this.#readSessionRecord(generation)
+    if (!this.#isCurrentLifecycle(generation)) return undefined
+    this.#assertRestorable(record)
+    return record?.status === 'active' || record?.status === 'locked' ? record : undefined
+  }
+
+  async #matchingSession(generation: number, sessionId: string): Promise<StoredWalletSession | undefined> {
+    const record = await this.#readSession(generation)
+    if (!this.#isCurrentLifecycle(generation)) return undefined
+    if (record?.sessionId === sessionId) return record
+    this.#dropSession('Wallet session changed before the operation finished.')
+    return undefined
+  }
+
+  #assertRestorable(record: SessionTokenRecord | undefined): void {
+    if (record?.status !== 'revocation-only') return
+    this.#revocationSessionId = record.sessionId
+    if (!this.#signOutRetryRequired) {
+      this.#signOutRetryRequired = true
+      this.#dropSession('Wallet signed out before transaction approval.', true)
+    }
+    throw new AltudeWalletError('SESSION', 'Retry sign-out before starting or restoring a wallet session.')
+  }
+
+  #dropSession(message: string, emitWhenEmpty = false): void {
+    if (this.#active?.mode === 'embedded' && this.#active.session) {
+      this.#vault.lock(this.#active.identityKey)
+      this.#active = null
+      this.#cancelPendingTransactions(message)
+    } else if (!emitWhenEmpty) return
+    this.#emit({ type: 'state', state: this.state })
+  }
+
+  async #publishSession(
+    generation: number,
+    previous: SessionTokenRecord | undefined,
+    token: string,
+    appId?: string,
+  ): Promise<string> {
+    const sessionId = this.#newId()
+    const record = await this.#updateSession(generation, (current) =>
+      current?.revision === previous?.revision && current?.status !== 'revocation-only'
+        ? { status: 'active', token, sessionId, revision: (current?.revision ?? 0) + 1, ...(appId ? { appId } : {}) }
+        : current,
     )
+    if (!this.#isCurrentLifecycle(generation)) return sessionId
+    this.#assertRestorable(record)
+    if (record?.status !== 'active' || record.sessionId !== sessionId)
+      throw new AltudeWalletError('SESSION', 'The stored wallet session changed during sign-in. Try again.')
+    return sessionId
+  }
+
+  #withSessionStore<T>(
+    generation: number | undefined,
+    operation: (scope: string) => Promise<T>,
+  ): Promise<T | undefined> {
+    const pending = this.#sessionTokenQueue.then(async () => {
+      const scope = await this.#sessionScope
+      if (generation !== undefined && !this.#isCurrentLifecycle(generation)) return undefined
+      return operation(scope)
+    })
+    this.#sessionTokenQueue = pending.then(() => undefined, () => undefined)
     return pending
   }
 

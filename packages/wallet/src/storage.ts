@@ -1,5 +1,6 @@
 import { AltudeWalletError } from './errors.js'
 import type {
+  SessionTokenRecord,
   SessionTokenStore,
   WalletStore,
   WalletStoreCreateResult,
@@ -177,20 +178,20 @@ export class IndexedDbWalletStore implements WalletStore {
 }
 
 export class MemorySessionTokenStore implements SessionTokenStore {
-  #token: string | null = null
+  readonly #records = new Map<string, SessionTokenRecord>()
 
-  get(): Promise<string | null> {
-    return Promise.resolve(this.#token)
+  get(scope: string): Promise<SessionTokenRecord | undefined> {
+    return Promise.resolve(this.#records.get(scope))
   }
 
-  set(token: string): Promise<void> {
-    this.#token = token
-    return Promise.resolve()
-  }
-
-  clear(): Promise<void> {
-    this.#token = null
-    return Promise.resolve()
+  async update(
+    scope: string,
+    update: (record: SessionTokenRecord | undefined) => SessionTokenRecord | undefined,
+  ): Promise<SessionTokenRecord | undefined> {
+    const record = update(this.#records.get(scope))
+    if (record) this.#records.set(scope, record)
+    else this.#records.delete(scope)
+    return Promise.resolve(record)
   }
 }
 
@@ -211,17 +212,53 @@ export class BrowserSessionTokenStore implements SessionTokenStore {
     this.#key = key
   }
 
-  get(): Promise<string | null> {
-    return Promise.resolve(this.#storage.getItem(this.#key))
+  async get(scope: string): Promise<SessionTokenRecord | undefined> {
+    return Promise.resolve(this.#read(this.#scopeKey(scope)))
   }
 
-  set(token: string): Promise<void> {
-    this.#storage.setItem(this.#key, token)
-    return Promise.resolve()
+  async update(
+    scope: string,
+    update: (record: SessionTokenRecord | undefined) => SessionTokenRecord | undefined,
+  ): Promise<SessionTokenRecord | undefined> {
+    const key = this.#scopeKey(scope)
+    const mutate = () => {
+      const current = this.#read(key)
+      const record = update(current)
+      if (record !== current) {
+        if (record) this.#storage.setItem(key, JSON.stringify(record))
+        else this.#storage.removeItem(key)
+      }
+      return record
+    }
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+    if (typeof locks !== 'undefined') return locks.request(`altude-wallet-session:${key}`, mutate)
+    return mutate()
   }
 
-  clear(): Promise<void> {
-    this.#storage.removeItem(this.#key)
-    return Promise.resolve(undefined)
+  #scopeKey(scope: string): string {
+    return `${this.#key}.v1:${scope}`
+  }
+
+  #read(key: string): SessionTokenRecord | undefined {
+    const raw = this.#storage.getItem(key)
+    if (raw === null) return undefined
+    let value: unknown
+    try {
+      value = JSON.parse(raw)
+    } catch {
+      return undefined
+    }
+    if (!value || typeof value !== 'object') return undefined
+    const record = value as Partial<SessionTokenRecord>
+    if (typeof record.revision !== 'number' || !Number.isSafeInteger(record.revision) || record.revision < 1)
+      return undefined
+    if (record.status === 'empty') return { status: 'empty', revision: record.revision }
+    if (
+      (record.status === 'active' || record.status === 'locked' || record.status === 'revocation-only') &&
+      typeof record.token === 'string' && record.token.trim() && !/[\r\n]/.test(record.token) &&
+      typeof record.sessionId === 'string' && record.sessionId &&
+      (record.appId === undefined || (typeof record.appId === 'string' && record.appId.trim()))
+    ) return record as SessionTokenRecord
+    return undefined
   }
 }

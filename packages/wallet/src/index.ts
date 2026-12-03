@@ -24,6 +24,7 @@ export type {
   ExternalWalletProviderId,
   OtpChannel,
   PasskeyAdapter,
+  SessionTokenRecord,
   SessionTokenStore,
   WalletAuthProvider,
   WalletEvent,

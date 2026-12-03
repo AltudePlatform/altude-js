@@ -534,6 +534,50 @@ describe('mountWalletUI', () => {
     unmount()
   })
 
+  it('renders the built-in mark without requesting a remote logo', () => {
+    const { wallet, container } = createUiHarness()
+    const unmount = mountWalletUI(container, wallet)
+    const logo = container.querySelector<HTMLImageElement>('.brand-mark img')
+    expect(logo?.getAttribute('src')).toMatch(/^data:image\/png;base64,iVBORw0KGgo/)
+    expect(logo?.alt).toBe('')
+    expect(container.querySelector('.brand')?.textContent).toBe('Altude')
+    unmount()
+  })
+
+  it('uses the configured HTTPS logo only for the branded wallet', () => {
+    const { wallet, container } = createUiHarness()
+    const unmount = mountWalletUI(container, wallet, {
+      walletUi: { branding: { appName: 'Example Pay', logoUrl: 'https://example.test/mark.png' } },
+    })
+    const logo = container.querySelector<HTMLImageElement>('.brand-mark img')
+    expect(logo?.src).toBe('https://example.test/mark.png')
+    expect(logo?.referrerPolicy).toBe('no-referrer')
+    expect(container.querySelector('.brand')?.textContent).toBe('Example Pay')
+    expect(container.querySelector('footer')?.textContent).toContain('ALTUDE')
+    unmount()
+  })
+
+  it('falls back to the built-in mark for a non-HTTPS configured logo', () => {
+    const { wallet, container } = createUiHarness()
+    const unmount = mountWalletUI(container, wallet, {
+      walletUi: { branding: { logoUrl: 'http://example.test/mark.png' } },
+    })
+    expect(container.querySelector('.brand-mark img')?.getAttribute('src')).toMatch(/^data:image\/png;base64,/)
+    unmount()
+  })
+
+  it('inherits host theme overrides without replacing the defaults for other mounts', () => {
+    const branded = createUiHarness()
+    const standard = createUiHarness()
+    branded.container.style.setProperty('--altude-ink', 'rgb(24, 30, 50)')
+    const unmountBranded = mountWalletUI(branded.container, branded.wallet)
+    const unmountStandard = mountWalletUI(standard.container, standard.wallet)
+    expect(getComputedStyle(requireElement(branded.container, '.brand')).color).toBe('rgb(24, 30, 50)')
+    expect(getComputedStyle(requireElement(standard.container, '.brand')).color).not.toBe('rgb(24, 30, 50)')
+    unmountStandard()
+    unmountBranded()
+  })
+
   it('renders an accessible dialog and confirms only the structured transaction request', async () => {
     let listener: ((event: WalletEvent) => void) | undefined
     const state: WalletState = {
@@ -580,14 +624,19 @@ describe('mountWalletUI', () => {
     listener?.({
       type: 'transaction:confirmation',
       id: 'request-1',
+      solanaClusterId: 7,
       intent: {
         kind: 'spl-transfer',
         recipient: '11111111111111111111111111111111',
         mint: 'So11111111111111111111111111111111111111112',
         amount: 1_250_000,
+        network: 'devnet',
       },
     })
     expect(dialog?.textContent).toContain('So11111111111111111111111111111111111111112')
+    const request = dialog?.querySelector('[aria-label="Transaction confirmation request-1"]')
+    expect(request?.textContent).toContain('Network: devnet')
+    expect(request?.textContent).toContain('Cluster: 7')
     const confirm = [...(dialog?.querySelectorAll('button') ?? [])].find(
       (button) => button.textContent === 'Confirm and submit',
     )
@@ -653,6 +702,7 @@ describe('mountWalletUI', () => {
       listener?.({
         type: 'transaction:confirmation',
         id,
+        solanaClusterId: 7,
         intent: {
           kind: 'sol-transfer',
           recipient: '11111111111111111111111111111111',
@@ -751,6 +801,7 @@ describe('mountWalletUI', () => {
       listener?.({
         type: 'transaction:confirmation',
         id,
+        solanaClusterId: 7,
         intent: {
           kind: 'sol-transfer',
           recipient: '11111111111111111111111111111111',
@@ -813,6 +864,7 @@ describe('mountWalletUI', () => {
     listener?.({
       type: 'transaction:confirmation',
       id: 'transfer',
+      solanaClusterId: 7,
       intent: { kind: 'sol-transfer', recipient: '11111111111111111111111111111111', amount: 1 },
     })
     listener?.({
@@ -820,6 +872,7 @@ describe('mountWalletUI', () => {
       id: 'provision',
       tokens: ['So11111111111111111111111111111111111111112'],
       network: 'devnet',
+      solanaClusterId: 7,
     })
     expect(container.querySelector('[aria-label="Transaction confirmation transfer"]')).not.toBeNull()
     expect(container.querySelector('[aria-label="Token account confirmation provision"]')).not.toBeNull()
@@ -856,7 +909,10 @@ describe('mountWalletUI', () => {
       },
       restoreSession: () => Promise.resolve(state),
       signOut: () => Promise.resolve(),
-      lock: () => listener?.({ type: 'state', state }),
+      lock: () => {
+        listener?.({ type: 'state', state })
+        return Promise.resolve()
+      },
       approveTransaction,
       rejectTransaction: vi.fn(),
     } as unknown as AltudeWallet
@@ -867,13 +923,14 @@ describe('mountWalletUI', () => {
     listener?.({
       type: 'transaction:confirmation',
       id: 'external-request',
+      solanaClusterId: 7,
       intent: {
         kind: 'sol-transfer',
         recipient: '11111111111111111111111111111111',
         amount: 100,
       },
     })
-    wallet.lock()
+    void wallet.lock()
 
     const group = container.querySelector(
       '[role="group"][aria-label="Transaction confirmation external-request"]',
@@ -1387,6 +1444,7 @@ describe('mountWalletUI', () => {
     clickControl(container, 'Lock wallet')
     expect(mocks.lock).toHaveBeenCalledOnce()
     setState({ ...wallet.state, status: 'locked', protection: 'passkey' })
+    await vi.waitFor(() => { expect(findControl(container, 'Unlock with passkey').disabled).toBe(false); })
     clickControl(container, 'Unlock with passkey')
     await vi.waitFor(() => { expect(mocks.unlockWithPasskey).toHaveBeenCalledOnce(); })
     await vi.waitFor(() => { expect(findControl(container, 'Sign out').disabled).toBe(false); })
@@ -1556,7 +1614,7 @@ describe('mountWalletUI', () => {
     const { wallet, mocks, container, emit } = createUiHarness(connectedUiState())
     let finish!: (result: typeof accountResult) => void
     mocks.createAccount.mockImplementation(() => {
-      emit({ type: 'provisioning:confirmation', id: 'create-1', tokens: ['mint-1', 'mint-2'], network: 'devnet' })
+      emit({ type: 'provisioning:confirmation', id: 'create-1', tokens: ['mint-1', 'mint-2'], network: 'devnet', solanaClusterId: 8 })
       return new Promise((resolve) => { finish = resolve })
     })
     mocks.approveProvisioning.mockImplementation(() => {
@@ -1568,6 +1626,7 @@ describe('mountWalletUI', () => {
     clickControl(container, 'Create token account')
     const confirmation = requireElement(container, '[aria-label="Token account confirmation create-1"]')
     expect(confirmation.textContent).toContain('devnet')
+    expect(confirmation.textContent).toContain('Cluster: 8')
     expect(confirmation.textContent).toContain('mint-1, mint-2')
     expect(findControl(confirmation, 'Confirm and create').disabled).toBe(false)
     expect(findControl(confirmation, 'Cancel').disabled).toBe(false)
@@ -1585,7 +1644,7 @@ describe('mountWalletUI', () => {
     const { wallet, mocks, container, emit } = createUiHarness(connectedUiState())
     let reject!: (error: Error) => void
     mocks.createAccount.mockImplementation(() => {
-      emit({ type: 'provisioning:confirmation', id: 'create-1', tokens: ['mint'], network: 'testnet' })
+      emit({ type: 'provisioning:confirmation', id: 'create-1', tokens: ['mint'], network: 'testnet', solanaClusterId: 3 })
       return new Promise((_resolve, fail) => { reject = fail })
     })
     mocks.rejectProvisioning.mockImplementation(() => { reject(new Error('Cancelled.')); })
@@ -1615,14 +1674,14 @@ describe('mountWalletUI', () => {
     mocks.approveProvisioning.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
     const unmount = mountWalletUI(container, wallet)
     for (const id of ['unsubmitted', 'submitting']) {
-      emit({ type: 'provisioning:confirmation', id, tokens: ['mint'], network: 'devnet' })
+      emit({ type: 'provisioning:confirmation', id, tokens: ['mint'], network: 'devnet', solanaClusterId: 7 })
     }
     clickControl(requireElement(container, '[aria-label="Token account confirmation submitting"]'), 'Confirm and create')
     setState({ ...wallet.state, localIdentityKey: 'local:new-identity' })
     expect(container.querySelector('.confirm')).toBeNull()
     emit({ type: 'provisioning:complete', id: 'submitting', result: accountResult })
     expect(container.querySelector('[role="status"]')).toBeNull()
-    emit({ type: 'provisioning:confirmation', id: 'current', tokens: ['mint'], network: 'devnet' })
+    emit({ type: 'provisioning:confirmation', id: 'current', tokens: ['mint'], network: 'devnet', solanaClusterId: 7 })
     unmount()
     expect(mocks.rejectProvisioning).toHaveBeenCalledTimes(1)
     expect(mocks.rejectProvisioning).toHaveBeenCalledWith('current')
@@ -1637,7 +1696,7 @@ describe('mountWalletUI', () => {
     mocks.approveProvisioning.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
     const unmount = mountWalletUI(container, wallet)
     for (const id of ['unsubmitted', 'submitting']) {
-      emit({ type: 'provisioning:confirmation', id, tokens: ['mint'], network: 'devnet' })
+      emit({ type: 'provisioning:confirmation', id, tokens: ['mint'], network: 'devnet', solanaClusterId: 7 })
     }
     clickControl(requireElement(container, '[aria-label="Token account confirmation submitting"]'), 'Confirm and create')
     unmount()
@@ -1683,7 +1742,7 @@ function createUiHarness(initial?: WalletState) {
     createLocalWallet: vi.fn(() => Promise.resolve(state)),
     openLocalWallet: vi.fn((_handle: string) => Promise.resolve(state)),
     protectWithPasskey: vi.fn(() => Promise.resolve(state)),
-    lock: vi.fn(),
+    lock: vi.fn(() => Promise.resolve()),
     unlockWithPasskey: vi.fn(() => Promise.resolve(state)),
     signOut: vi.fn(() => Promise.resolve()),
     createAccount: vi.fn((_tokens?: string[], _signal?: AbortSignal) => Promise.resolve(accountResult)),

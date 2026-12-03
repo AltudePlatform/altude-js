@@ -145,8 +145,8 @@ OTP fallback. Session restoration and sign-out continue through
 `/api/EmbeddedWallet/session` and `/api/EmbeddedWallet/signout`.
 If sign-out fails, the managed UI keeps a **Retry sign-out** action until cleanup
 succeeds, before offering sign-in or another custody mode. Local keys lock and
-pending approvals are cancelled even when server revocation fails; the session
-token is retained only to retry cleanup.
+pending approvals are cancelled even when server revocation fails. The retained
+token is used only to retry sign-out, including after recreating the wallet.
 
 ### Optional direct Auth0 SPA adapter
 
@@ -325,21 +325,47 @@ storage, so applications should apply normal XSS protections and use a
 dedicated wallet origin when they require an origin isolation boundary. The
 SDK does not claim multi-device recovery.
 
-`MemorySessionTokenStore` is the default; it intentionally does not persist
-bearer tokens across page loads. Supply a `SessionTokenStore` implementation to
-enable restoration, then call `restoreSession()`. The included
-`BrowserSessionTokenStore` uses `sessionStorage` for convenience and is
-accessible to same-origin JavaScript; use an application-appropriate store for
-your threat model. Restoring an already locked wallet does not unlock it; call
-`unlock()` or `unlockWithPasskey()` explicitly.
+`MemorySessionTokenStore` is the default; share the same store object to keep
+sessions across wallet instances in one page, or supply a persistent store to
+restore after reload. The included `BrowserSessionTokenStore` uses
+`sessionStorage` (same-tab reloads, not browser restarts). Same-origin code can
+read it; choose a store that fits your threat model.
+
+```ts
+const wallet = new AltudeWallet({
+  ...options,
+  sessionTokenStore: new BrowserSessionTokenStore(),
+})
+try {
+  await wallet.restoreSession()
+} catch (error) {
+  if (!wallet.needsSignOutRetry) throw error
+  // Offer Retry sign-out. Do not start a new login to bypass it.
+}
+```
+
+The SDK scopes records to the API deployment and discovered broker app. Direct
+Auth0 integrations without broker discovery use a fingerprint of their API key;
+changing that key requires signing in again. Older unscoped token entries are
+never restored or sent to the API. Sign in again after upgrading from those
+entries.
+
+`lock()` immediately locks the local key. Await it to confirm the lock was
+saved for future instances. After restoring a locked session, call `unlock()`
+or `unlockWithPasskey()` explicitly. Failed revocation leaves a retry-only
+record: `restoreSession()` rejects without sending its token and sets
+`needsSignOutRetry`. Call `signOut()` again from any instance using the same
+store and scope. No new login or custody switch is permitted while cleanup is
+pending.
 Custom `WalletStore` implementations must return every matching record from
 `getAllByServerUserId`; legacy restoration uses the registered address to select
 the key and rejects ambiguous addressless sessions.
 
-The provided browser token store does not yet scope its default key by API
-deployment or application. Use distinct storage keys for each deployment and
-application. After failed sign-out, retry on the same wallet instance before
-recreating it; revocation-only state is not yet persisted across instances.
+Custom `SessionTokenStore` implementations must persist SDK-provided scope
+keys and full records, including empty revision records. Apply `update()`
+atomically across all instances sharing the store and invoke its callback
+synchronously with the latest record. The token-only `get`/`set`/`clear`
+contract is no longer supported.
 
 ## Transactions and data
 
@@ -352,15 +378,15 @@ instruction sets and Token-2022 transfers are rejected/not exposed until the
 relay SDK supports them.
 
 Confirmation is **asynchronous**: the SDK first reads fresh authoritative
-`RpcEnvironment` from transaction config. Always wait for the event rather than
-assuming an ID is available immediately after requesting a transfer.
-The confirmation carries an immutable intent with that network. An explicitly
-configured wallet network is a constraint, not permission to override the
-server. Changes are rejected before signing and again before relay; the
-Gas Station execution and its HTTP retry/fallback boundaries receive the same
-`expectedNetwork`. Without an explicit
-constraint, the server selects the network. Missing/unsupported config fails
-closed rather than falling back to a public RPC or guessed cluster.
+`RpcEnvironment` and `SolanaClusterId` from transaction config. Always wait for
+the event rather than assuming an ID is available immediately. Display both the
+confirmation's network and `solanaClusterId`; two clusters may share a network
+name. A configured wallet network remains a constraint, not a way to override
+the server. The SDK rejects missing or changed routing config before signing and
+dispatch; the relay checks the approved cluster against the API key before
+queueing. Enable these flows only after the enforcing API has rolled out to all
+serving instances of the deployment. There is no public RPC or guessed cluster
+fallback.
 
 Approval claims the request immediately; concurrent `approveTransaction(id)`
 calls reject with a `TRANSACTION` error rather than submit another transfer.
@@ -376,7 +402,7 @@ confirmation; unlocking again does not revive cancelled work. External-wallet
 
 `createAccount(tokens?, signal?)` now **requests** provisioning; it does not immediately
 submit. Headless consumers must handle `provisioning:confirmation`, display
-its frozen token list and network, then call `approveProvisioning(id)` or
+its frozen token list, network, and cluster ID, then call `approveProvisioning(id)` or
 `rejectProvisioning(id)`. When no tokens are specified, the list contains the
 default wrapped SOL mint that will be provisioned. The returned promise settles only after that decision
 and execution. Do not await it inside a UI busy wrapper that disables the

@@ -3,8 +3,8 @@
  * Uses the node URL and JWT returned by Altude's transaction config API.
  */
 
-import type { createSolanaRpc } from '@solana/rpc'
-import type { createSolanaClient } from 'gill'
+import type { createSolanaRpc, Rpc, SolanaRpcApi } from '@solana/rpc'
+import type { createSolanaClient, ModifiedClusterUrl, SolanaClient } from 'gill'
 import { AltudeError } from './errors.js'
 import type { SolanaNetwork } from './types.js'
 
@@ -21,6 +21,11 @@ export interface AltudeClientConfig {
   rpcHeaders?: SolanaRpcHeaders
 }
 
+/** Altude's versioned Solana RPC plus the lazy Gill helpers. */
+export interface AltudeRpcClient extends Readonly<Omit<SolanaClient<ModifiedClusterUrl>, 'rpc'>> {
+  rpc: Rpc<SolanaRpcApi>
+}
+
 /**
  * Create a Solana client from Altude's API-key-scoped RPC config.
  */
@@ -28,7 +33,7 @@ export function createAltudeClientWith(
   createRpc: typeof createSolanaRpc,
   createClient: typeof createSolanaClient,
   config: AltudeClientConfig,
-) {
+): AltudeRpcClient {
   const url = validateRpcUrl(config.rpcUrl)
   const token = validateRpcToken(config.rpcToken)
   const headers: SolanaRpcHeaders = {
@@ -38,7 +43,7 @@ export function createAltudeClientWith(
 
   const rpcConfig = { headers }
   const rpc = createRpc(url, rpcConfig)
-  let fullClient: ReturnType<typeof createSolanaClient> | undefined
+  let fullClient: SolanaClient<ModifiedClusterUrl> | undefined
 
   const getFullClient = () => {
     fullClient ??= createClient({

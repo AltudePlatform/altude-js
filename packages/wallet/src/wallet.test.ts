@@ -8,9 +8,11 @@ import { AltudeGasStation } from '@altude/gasstation'
 import { createHash } from 'node:crypto'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { decodeBase58, encodeBase58 } from './crypto.js'
-import { AltudeWallet, AltudeWalletError } from './index.js'
+import { AltudeWallet, AltudeWalletError, BrowserSessionTokenStore } from './index.js'
 import type {
   ExternalWalletProvider,
+  AltudeWalletConfig,
+  SessionTokenRecord,
   SessionTokenStore,
   WalletEvent,
   WalletStore,
@@ -65,20 +67,29 @@ class TestWalletStore implements WalletStore {
 }
 
 class TestSessionTokens implements SessionTokenStore {
-  token: string | null = null
+  readonly #records = new Map<string, SessionTokenRecord>()
 
-  get(): Promise<string | null> {
-    return Promise.resolve(this.token)
+  get token(): string | null {
+    for (const record of this.#records.values()) if (record.status !== 'empty') return record.token
+    return null
   }
 
-  set(token: string): Promise<void> {
-    this.token = token
-    return Promise.resolve()
+  get(scope: string): Promise<SessionTokenRecord | undefined> {
+    return Promise.resolve(this.#records.get(scope))
   }
 
-  clear(): Promise<void> {
-    this.token = null
-    return Promise.resolve()
+  async update(
+    scope: string,
+    update: (record: SessionTokenRecord | undefined) => SessionTokenRecord | undefined,
+  ): Promise<SessionTokenRecord | undefined> {
+    const record = update(this.#records.get(scope))
+    if (record) this.#records.set(scope, record)
+    else this.#records.delete(scope)
+    return Promise.resolve(record)
+  }
+
+  clear(): void {
+    this.#records.clear()
   }
 }
 
@@ -103,7 +114,7 @@ describe('AltudeWallet', () => {
       createAccount: vi
         .fn()
         .mockResolvedValue({ Signature: 'account-signature', Status: 'Success' }),
-      getConfig: vi.fn().mockResolvedValue({ walletUi: null, RpcEnvironment: 'devnet' }),
+      getConfig: vi.fn().mockResolvedValue({ walletUi: null, RpcEnvironment: 'devnet', SolanaClusterId: 7 }),
       getBalance: vi.fn().mockResolvedValue({ address: 'wallet', uiAmount: 2 }),
       getHistory: vi
         .fn()
@@ -119,6 +130,7 @@ describe('AltudeWallet', () => {
     externalWallets: readonly ExternalWalletProvider[] = [],
     passkeys?: PasskeyAdapter,
     executor?: AltudeGasStation,
+    config?: Partial<AltudeWalletConfig>,
   ) {
     return new AltudeWallet({
       apiKey: 'test-api-key',
@@ -131,6 +143,7 @@ describe('AltudeWallet', () => {
       sessionTokenStore: sessionTokens,
       fetch: fetchMock as typeof fetch,
       gasStation: executor ?? (gasStation as unknown as AltudeGasStation),
+      ...config,
     })
   }
 
@@ -238,11 +251,28 @@ describe('AltudeWallet', () => {
     expect(gasStation.send).not.toHaveBeenCalled()
   })
 
-  it('rejects a network switch between confirmation and signing', async () => {
+  it.each([undefined, 0, '7'])('fails closed without a valid cluster ID (%s)', async (SolanaClusterId) => {
+    const wallet = await connectedWallet()
+    const events: WalletEvent[] = []
+    wallet.onEvent((event) => events.push(event))
+    gasStation.getConfig.mockResolvedValue({ RpcEnvironment: 'devnet', SolanaClusterId })
+    await expect(wallet.requestTransaction({
+      kind: 'sol-transfer', recipient: '11111111111111111111111111111111', amount: 1,
+    })).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+    await expect(wallet.createAccount()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+    expect(events).toHaveLength(0)
+    expect(gasStation.send).not.toHaveBeenCalled()
+    expect(gasStation.createAccount).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { RpcEnvironment: 'mainnet-beta', SolanaClusterId: 7 },
+    { RpcEnvironment: 'devnet', SolanaClusterId: 8 },
+  ])('rejects a route switch between confirmation and signing (%j)', async (refreshed) => {
     const wallet = await connectedWallet()
     let id = ''
     wallet.onEvent((event) => {
-      if (event.type === 'transaction:confirmation') id = event.id
+      if (event.type === 'transaction:confirmation' && event.solanaClusterId === 7) id = event.id
     })
     const requested = wallet.requestTransaction({
       kind: 'sol-transfer',
@@ -253,7 +283,7 @@ describe('AltudeWallet', () => {
     await vi.waitFor(() => {
       expect(id).not.toBe('')
     })
-    gasStation.getConfig.mockResolvedValue({ RpcEnvironment: 'mainnet-beta' })
+    gasStation.getConfig.mockResolvedValue(refreshed)
     await expect(wallet.approveTransaction(id)).rejects.toThrow('authoritative RPC')
     await rejected
     expect(gasStation.send).not.toHaveBeenCalled()
@@ -308,7 +338,7 @@ describe('AltudeWallet', () => {
     const result = await wallet.approveProvisioning(id)
     expect(await requested).toEqual(result)
     expect(gasStation.createAccount).toHaveBeenCalledWith(
-      expect.objectContaining({ expectedNetwork: 'devnet', tokens }),
+      expect.objectContaining({ expectedNetwork: 'devnet', expectedSolanaClusterId: 7, tokens }),
     )
   })
 
@@ -324,6 +354,7 @@ describe('AltudeWallet', () => {
     })
     const mint = 'So11111111111111111111111111111111111111112'
     expect(confirmation?.tokens).toEqual([mint])
+    expect(confirmation?.solanaClusterId).toBe(7)
     if (!confirmation) throw new Error('Expected provisioning confirmation.')
     const result = await wallet.approveProvisioning(confirmation.id)
     expect(await request).toEqual(result)
@@ -432,7 +463,7 @@ describe('AltudeWallet', () => {
   })
   it('aborts provisioning preparation without emitting an orphaned confirmation', async () => {
     const wallet = await connectedWallet()
-    const config = deferred<{ RpcEnvironment: string }>()
+    const config = deferred<{ RpcEnvironment: string; SolanaClusterId: number }>()
     const started = deferred<boolean>()
     gasStation.getConfig.mockImplementationOnce(() => {
       started.resolve(true)
@@ -447,7 +478,7 @@ describe('AltudeWallet', () => {
     const rejected = expect(requested).rejects.toMatchObject({ code: 'TRANSACTION' })
     await started.promise
     controller.abort()
-    config.resolve({ RpcEnvironment: 'devnet' })
+    config.resolve({ RpcEnvironment: 'devnet', SolanaClusterId: 7 })
     await rejected
     expect(confirmation).not.toHaveBeenCalled()
     expect(gasStation.createAccount).not.toHaveBeenCalled()
@@ -469,7 +500,7 @@ describe('AltudeWallet', () => {
     expect(
       ed25519.verify(await wallet.signMessage(bytes), bytes, decodeBase58(state.address)),
     ).toBe(true)
-    wallet.lock()
+    await wallet.lock()
     await expect(wallet.signMessage(bytes)).rejects.toMatchObject({ code: 'WALLET_LOCKED' })
     await wallet.signOut()
     const reopened = await createWallet([], passkeys).openLocalWallet(state.localIdentityKey)
@@ -721,7 +752,7 @@ describe('AltudeWallet', () => {
           ? browserIdentity()
           : { accessToken: 'provider-token', identityKey: 'auth0|restore-owner' }
       const first = await wallet.connect(identity)
-      wallet.lock()
+      await wallet.lock()
       const record = [...store.records.values()][0]
       if (!record) throw new Error('Expected persisted key')
       const implementation = fetchMock.getMockImplementation() as
@@ -1181,7 +1212,7 @@ describe('AltudeWallet', () => {
     expect(freshWallet.state.status).toBe('disconnected')
   })
 
-  it('preserves an explicit lock when restoring the matching server-authenticated session', async () => {
+  it('persists an explicit lock and unlock across fresh wallet instances', async () => {
     fetchMock
       .mockResolvedValueOnce(
         jsonResponse({
@@ -1190,7 +1221,7 @@ describe('AltudeWallet', () => {
           user: { id: 'server-user-2' },
         }),
       )
-      .mockImplementationOnce((_url: string, request: RequestInit) => {
+      .mockImplementation((_url: string, request: RequestInit) => {
         expect(new Headers(request.headers).get('Authorization')).toBe('Bearer session-token')
         return Promise.resolve(
           jsonResponse({
@@ -1202,13 +1233,44 @@ describe('AltudeWallet', () => {
       })
     const wallet = createWallet()
     await wallet.connect({ accessToken: 'provider-token', identityKey: 'auth0|restore-user' })
-    wallet.lock()
+    await wallet.lock()
     expect(wallet.state.status).toBe('locked')
 
-    const restored = await wallet.restoreSession()
+    const freshWallet = createWallet()
+    const restored = await freshWallet.restoreSession()
     expect(restored.status).toBe('locked')
     expect(restored.session?.user.id).toBe('server-user-2')
-    expect((await wallet.unlock()).status).toBe('connected')
+    await expect(freshWallet.signMessage(new Uint8Array([5]))).rejects.toMatchObject({ code: 'WALLET_LOCKED' })
+    expect((await freshWallet.unlock()).status).toBe('connected')
+    expect((await createWallet().restoreSession()).status).toBe('connected')
+  })
+
+  it('does not persist an in-flight unlock over a newer explicit lock', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      success: true, sessionToken: 'session-token', user: { id: 'lock-race' },
+    }))
+    const wallet = createWallet()
+    await wallet.connect({ accessToken: 'provider-token', identityKey: 'lock-race' })
+    await wallet.lock()
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse({
+      isAuthenticated: true, user: { id: 'lock-race', walletAddress: wallet.address },
+    })))
+    const freshWallet = createWallet()
+    await freshWallet.restoreSession()
+    const lookupStarted = deferred<boolean>()
+    const lookup = deferred<WalletStoreRecord | undefined>()
+    vi.spyOn(store, 'get').mockImplementationOnce(() => {
+      lookupStarted.resolve(true)
+      return lookup.promise
+    })
+    const unlocking = freshWallet.unlock()
+    const rejected = expect(unlocking).rejects.toMatchObject({ code: 'SESSION' })
+    await lookupStarted.promise
+    await wallet.lock()
+    lookup.resolve(store.records.get('lock-race'))
+    await rejected
+    expect(freshWallet.state.status).toBe('locked')
+    expect((await createWallet().restoreSession()).status).toBe('locked')
   })
 
   it('does not undo a lock while session restoration is pending', async () => {
@@ -1225,7 +1287,7 @@ describe('AltudeWallet', () => {
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
-    wallet.lock()
+    void wallet.lock()
     sessionResponse.resolve(jsonResponse({
       isAuthenticated: true,
       user: { id: 'restore-lock-user', walletAddress: wallet.address },
@@ -1242,7 +1304,7 @@ describe('AltudeWallet', () => {
     }))
     const wallet = createWallet()
     await wallet.connect({ accessToken: 'provider-token', identityKey: 'removed-token' })
-    await sessionTokens.clear()
+    sessionTokens.clear()
     expect((await wallet.restoreSession()).status).toBe('disconnected')
     expect(wallet.state.session).toBeNull()
     expect(() => wallet.address).toThrow()
@@ -1602,7 +1664,10 @@ describe('AltudeWallet', () => {
   })
 
   it('rejects external connections while an API session token remains', async () => {
-    sessionTokens.token = 'active-api-session'
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      success: true, sessionToken: 'active-api-session', user: { id: 'embedded-user' },
+    }))
+    await createWallet().connect({ accessToken: 'provider-token', identityKey: 'embedded-user' })
     const connect = vi.fn()
     const provider: ExternalWalletProvider = {
       id: 'phantom',
@@ -1759,11 +1824,15 @@ describe('AltudeWallet', () => {
               FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
               RpcUrl: 'https://rpc.example.test',
               RpcEnvironment: 'devnet',
+              SolanaClusterId: 7,
               Token: 'synthetic-token',
               TokenExpiration: '2099-01-01T00:00:00Z',
             })
           }
-          if (!url.endsWith('/api/Transaction/send') && !url.endsWith('/api/Account/create'))
+          if (
+            !url.endsWith('/api/Transaction/send/cluster-bound') &&
+            !url.endsWith('/api/Account/create/cluster-bound')
+          )
             throw new Error(`Unexpected HTTP request ${url}`)
           relayCalls++
           return jsonResponse({ Signature: 'relay-signature', Status: 'Success' })
@@ -1837,7 +1906,7 @@ describe('AltudeWallet', () => {
       expect(relayCalls).toBe(0)
       if (cancellation === 'signout') await wallet.signOut()
       else if (cancellation === 'lock' || cancellation === 'lock-unlock') {
-        wallet.lock()
+        void wallet.lock()
         expect(wallet.state.status).toBe('locked')
         expect(await result).toMatchObject({ code: 'WALLET_LOCKED' })
         if (cancellation === 'lock-unlock') await wallet.unlock()
@@ -1897,7 +1966,7 @@ describe('AltudeWallet', () => {
       accessToken: 'provider-token',
       identityKey: 'auth0|locked-wallet-user',
     })
-    wallet.lock()
+    await wallet.lock()
     let confirmationId = ''
     wallet.onEvent((event) => {
       if (event.type === 'transaction:confirmation') confirmationId = event.id
@@ -1945,7 +2014,7 @@ describe('AltudeWallet', () => {
       gasStation.getConfig.mockImplementation(async () => {
         entered.resolve(true)
         await release.promise
-        return { RpcEnvironment: 'devnet' }
+        return { RpcEnvironment: 'devnet', SolanaClusterId: 7 }
       })
       const confirmation = vi.fn()
       wallet.onEvent((event) => {
@@ -1965,7 +2034,7 @@ describe('AltudeWallet', () => {
           : wallet.createAccount()
       const rejected = expect(request).rejects.toMatchObject({ code: 'WALLET_LOCKED' })
       await entered.promise
-      wallet.lock()
+      void wallet.lock()
       await wallet.unlock()
       release.resolve(true)
       await rejected
@@ -2005,7 +2074,7 @@ describe('AltudeWallet', () => {
     })
     const approval = wallet.approveTransaction(id)
     await entered.promise
-    wallet.lock()
+    void wallet.lock()
     expect(wallet.state.status).toBe('connected')
     release.resolve(true)
     await expect(request).resolves.toMatchObject({ signature: 'external-signature' })
@@ -2043,7 +2112,7 @@ describe('AltudeWallet', () => {
       let settled = false
       void requested.then(() => { settled = true }, () => { settled = true })
       await dispatched.promise
-      wallet.lock()
+      void wallet.lock()
       await Promise.resolve()
       expect(settled).toBe(false)
       relay.resolve({ Signature: 'confirmed-signature', Status: 'Success' })
@@ -2530,7 +2599,7 @@ describe('AltudeWallet', () => {
       accessToken: 'provider-token',
       identityKey: 'auth0|restore-race',
     })
-    wallet.lock()
+    await wallet.lock()
 
     fetchMock.mockClear()
     const sessionResponse = deferred<Response>()
@@ -2599,8 +2668,12 @@ describe('AltudeWallet', () => {
     expect(sessionTokens.token).toBeNull()
   })
 
-  it('ignores a stale unauthenticated restoration after a new connection', async () => {
-    sessionTokens.token = 'old-session'
+  it('ignores a stale unauthenticated restoration after another instance connects', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      success: true, sessionToken: 'old-session', user: { id: 'old-user' },
+    }))
+    await createWallet().connect({ accessToken: 'provider-token', identityKey: 'old-user' })
+    fetchMock.mockClear()
     const sessionResponse = deferred<Response>()
     fetchMock.mockImplementation((url: string, request: RequestInit) => {
       if (url.endsWith('/session')) return sessionResponse.promise
@@ -2622,7 +2695,8 @@ describe('AltudeWallet', () => {
       expect(fetchMock).toHaveBeenCalledOnce()
     })
 
-    const connected = await wallet.connect({
+    const newerWallet = createWallet()
+    const connected = await newerWallet.connect({
       accessToken: 'provider-token',
       identityKey: 'auth0|fresh-connection',
     })
@@ -2630,8 +2704,8 @@ describe('AltudeWallet', () => {
 
     await restoration
     expect(connected.status).toBe('connected')
-    expect(wallet.state.status).toBe('connected')
-    expect(wallet.state.address).toBe(connected.address)
+    expect(wallet.state.status).toBe('disconnected')
+    expect(newerWallet.state.address).toBe(connected.address)
     expect(sessionTokens.token).toBe('new-session')
   })
 
@@ -2679,7 +2753,7 @@ describe('AltudeWallet', () => {
     expect(wallet.state.status).toBe('disconnected')
   })
 
-  it('cleans up locally after revocation fails and retains the token for retry', async () => {
+  it('keeps failed revocation retryable across fresh instances without reusing the bearer', async () => {
     fetchMock
       .mockResolvedValueOnce(
         jsonResponse({
@@ -2716,15 +2790,22 @@ describe('AltudeWallet', () => {
     expect(wallet.state.session).toBeNull()
     expect(sessionTokens.token).toBe('session-token')
     expect(wallet.needsSignOutRetry).toBe(true)
-    await expect(wallet.restoreSession()).rejects.toMatchObject({ code: 'SESSION' })
-    await expect(wallet.connect({ accessToken: 'provider-token', identityKey: 'other' }))
+    const freshWallet = createWallet()
+    await expect(freshWallet.restoreSession()).rejects.toMatchObject({ code: 'SESSION' })
+    expect(freshWallet.state.status).toBe('disconnected')
+    expect(freshWallet.needsSignOutRetry).toBe(true)
+    await expect(createWallet().connect({ accessToken: 'provider-token', identityKey: 'other' }))
       .rejects.toMatchObject({ code: 'SESSION' })
     expect(fetchMock).toHaveBeenCalledTimes(2)
 
-    await wallet.signOut()
+    await freshWallet.signOut()
+    const [url, request] = fetchMock.mock.calls[2] as [string, RequestInit]
+    expect(url).toMatch(/\/signout$/)
+    expect(new Headers(request.headers).get('Authorization')).toBe('Bearer session-token')
     expect(sessionTokens.token).toBeNull()
-    expect(wallet.needsSignOutRetry).toBe(false)
-    expect(wallet.state.status).toBe('disconnected')
+    expect(freshWallet.needsSignOutRetry).toBe(false)
+    expect((await createWallet().restoreSession()).status).toBe('disconnected')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('blocks local custody while sign-out revocation is in flight', async () => {
@@ -2739,6 +2820,7 @@ describe('AltudeWallet', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
     await expect(wallet.restoreSession()).rejects.toMatchObject({ code: 'SESSION' })
+    await expect(createWallet().restoreSession()).rejects.toMatchObject({ code: 'SESSION' })
     await expect(wallet.unlock()).rejects.toMatchObject({ code: 'SESSION' })
     await expect(wallet.signMessage(new Uint8Array([1]))).rejects.toMatchObject({
       code: 'SESSION',
@@ -2775,17 +2857,97 @@ describe('AltudeWallet', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
-    await wallet.connect({
+    await expect(createWallet().connect({ accessToken: 'must-not-exchange', identityKey: 'blocked' }))
+      .rejects.toMatchObject({ code: 'SESSION' })
+    fetchMock.mockResolvedValueOnce(jsonResponse({ success: true }))
+    await createWallet().signOut()
+    const newerWallet = createWallet()
+    await newerWallet.connect({
       accessToken: 'provider-token',
       identityKey: 'auth0|new-session',
     })
     revoke.resolve(jsonResponse({ success: true }))
     await signOut
 
-    expect(wallet.state).toMatchObject({
+    expect(newerWallet.state).toMatchObject({
       status: 'connected',
       session: { user: { id: 'new-user' } },
     })
     expect(sessionTokens.token).toBe('new-session')
+  })
+
+  it('does not revoke a newer session from a stale retry action', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ success: true, sessionToken: 'old-session', user: { id: 'old-user' } }))
+      .mockResolvedValueOnce(jsonResponse({ success: false }))
+      .mockResolvedValueOnce(jsonResponse({ success: true }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, sessionToken: 'new-session', user: { id: 'new-user' } }))
+    const wallet = createWallet()
+    await wallet.connect({ accessToken: 'provider-token', identityKey: 'old-user' })
+    await expect(wallet.signOut()).rejects.toMatchObject({ code: 'SESSION' })
+    await createWallet().signOut()
+    await createWallet().connect({ accessToken: 'provider-token', identityKey: 'new-user' })
+
+    await wallet.signOut()
+    expect(sessionTokens.token).toBe('new-session')
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(wallet.needsSignOutRetry).toBe(false)
+  })
+
+  it('does not publish an in-flight login after another instance signs out of an empty scope', async () => {
+    const exchange = deferred<Response>()
+    const entered = deferred<boolean>()
+    fetchMock.mockImplementation(() => {
+      entered.resolve(true)
+      return exchange.promise
+    })
+    const wallet = createWallet()
+    const login = wallet.connect({ accessToken: 'provider-token', identityKey: 'pending-exchange' })
+    const rejected = expect(login).rejects.toMatchObject({ code: 'SESSION' })
+    await entered.promise
+    await createWallet().signOut()
+    exchange.resolve(jsonResponse({
+      success: true, sessionToken: 'must-not-restore', user: { id: 'pending-exchange' },
+    }))
+    await rejected
+    expect((await createWallet().restoreSession()).status).toBe('disconnected')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('isolates broker sessions and revocation by application and API deployment', async () => {
+    browserBackend()
+    const app = { browserBroker: { appId: '-17.42', walletAccessVersion: 1 as const } }
+    const createScoped = (config?: Partial<AltudeWalletConfig>) =>
+      createWallet([], undefined, undefined, { auth: app, ...config })
+    const wallet = createScoped()
+    const signedIn = await wallet.connect(browserIdentity())
+    fetchMock.mockClear()
+    const otherApp = createScoped({ auth: { browserBroker: { appId: '-42.17', walletAccessVersion: 1 } } })
+    const otherDeployment = createScoped({ apiBaseUrl: 'https://other.example.test' })
+    await otherApp.signOut()
+    await otherDeployment.signOut()
+    expect((await otherApp.restoreSession()).status).toBe('disconnected')
+    expect((await otherDeployment.restoreSession()).status).toBe('disconnected')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect((await createScoped({ apiBaseUrl: 'https://api.example.test/' }).restoreSession()).address)
+      .toBe(signedIn.address)
+  })
+
+  it('does not restore or send unscoped legacy browser tokens', async () => {
+    const data = new Map([['altude.wallet.session', 'unscoped-legacy-token']])
+    const storage: Storage = {
+      get length() { return data.size },
+      clear: () => { data.clear() },
+      getItem: (key) => data.get(key) ?? null,
+      key: (index) => [...data.keys()][index] ?? null,
+      removeItem: (key) => { data.delete(key) },
+      setItem: (key, value) => { data.set(key, value) },
+    }
+    const wallet = createWallet([], undefined, undefined, {
+      sessionTokenStore: new BrowserSessionTokenStore(storage),
+    })
+    expect((await wallet.restoreSession()).status).toBe('disconnected')
+    await wallet.signOut()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

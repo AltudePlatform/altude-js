@@ -10,9 +10,8 @@
  *   const sig = await gs.send({ to: '...', amount: 1_000_000 })
  */
 
-import type { SolanaNetwork } from '@altude/core'
-import type { createAltudeClient } from '@altude/core'
-import { AltudeHttpClient, createAltudeDevnetClient, createAltudeMainnetClient } from './client.js'
+import type { AltudeRpcClient, SolanaNetwork } from '@altude/core'
+import { AltudeHttpClient, assertExpectedCluster, createAltudeDevnetClient, createAltudeMainnetClient } from './client.js'
 import {
   createTransaction,
   transactionToBase64WithSigners,
@@ -33,6 +32,7 @@ import {
   getTransferSolInstruction,
 } from './solana.js'
 import type {
+  RelayDispatchConstraints,
   ConfigResponse,
   SendTransactionResponse,
   BatchTransactionOptions,
@@ -53,11 +53,7 @@ export interface AltudeGasStationConfig {
   baseUrl?: string
 }
 
-export interface SendOptions {
-  beforeDispatch?: () => void
-  onDispatch?: () => void
-  /** Fail closed if authoritative transaction config differs from the approved cluster. */
-  expectedNetwork?: SolanaNetwork
+export interface SendOptions extends RelayDispatchConstraints {
   /** Sender wallet address (base58). Mirrors Android SDK `SendOptions.account`. */
   account?: string
   /** Recipient address (base58). Mirrors Android SDK `SendOptions.toAddress`. */
@@ -95,10 +91,7 @@ export interface SerializeInstructionPayloadOptions {
   feePayer?: string
 }
 
-export interface CreateAccountOptions {
-  beforeDispatch?: () => void
-  onDispatch?: () => void
-  expectedNetwork?: SolanaNetwork
+export interface CreateAccountOptions extends RelayDispatchConstraints {
   /** Wallet address for token account ownership. Must match the signer when provided. */
   account?: string
   /** Token mints for ATAs to create. Defaults to WSOL when omitted or empty. */
@@ -164,8 +157,14 @@ export interface CloseAccountOptions {
 const TOKEN_PROGRAM_ADDRESS = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
 export const WRAPPED_SOL_MINT_ADDRESS = 'So11111111111111111111111111111111111111112'
 
-// Bind transaction preparation and signing to the network the user approved.
-function assertExpectedNetwork(config: ConfigResponse, expected?: SolanaNetwork): void {
+function hasExpectedRoute(options: RelayDispatchConstraints): boolean {
+  return options.expectedNetwork !== undefined || Object.hasOwn(options, 'expectedSolanaClusterId')
+}
+
+// Revalidate the route used for preparation, signing, and dispatch.
+function assertExpectedRoute(config: ConfigResponse, options: RelayDispatchConstraints): void {
+  assertExpectedCluster(config, options)
+  const expected = options.expectedNetwork
   if (!expected) return
   const actual = config.RpcEnvironment.toLowerCase()
   if ((actual === 'mainnet' ? 'mainnet-beta' : actual) !== expected) {
@@ -227,11 +226,10 @@ export class AltudeGasStation {
    * `AltudeGasStation.init()` flow where the RPC connection is bootstrapped
    * from the config API response.
    *
-   * In mock mode the client uses the well-known public endpoint for the
-   * configured network.
+   * Pass a previously returned config to use that exact RPC snapshot.
    */
-  async getRpcClient(): Promise<ReturnType<typeof createAltudeClient>> {
-    return this.client.getRpcClient()
+  async getRpcClient(snapshot?: ConfigResponse): Promise<AltudeRpcClient> {
+    return this.client.getRpcClient(snapshot)
   }
 
   /** Replace the managed transaction instruction list. */
@@ -331,16 +329,11 @@ export class AltudeGasStation {
    * sign a transaction before handing it to the relay.
    */
   async send(options: SendOptions): Promise<SendTransactionResponse> {
+    options = { ...options }
     if (options.signedTransaction) {
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
-      return this.client.sendTransaction({
-        transaction: options.signedTransaction,
-        ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
-        ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
-        ...(options.onDispatch && { onDispatch: options.onDispatch }),
-        ...(options.commitment !== undefined && { commitment: options.commitment }),
-      })
+      if (hasExpectedRoute(options))
+        assertExpectedRoute(await this.getConfig(true), options)
+      return this.client.sendTransaction({ ...options, transaction: options.signedTransaction })
     }
 
     if (!options.sourceSigner) {
@@ -356,8 +349,8 @@ export class AltudeGasStation {
 
     const execute = async (): Promise<SendTransactionResponse> => {
       const config = await this.getConfig()
-      assertExpectedNetwork(config, options.expectedNetwork)
-      const rpc = await this.getRpcClient()
+      assertExpectedRoute(config, options)
+      const rpc = await this.getRpcClient(config)
       const feePayer = config.FeePayer as unknown as Address
       const sourceSigner = this.#toTransactionSigner(
         options.sourceSigner as GaslessTransactionSigner,
@@ -421,8 +414,8 @@ export class AltudeGasStation {
           ],
         })
         // 3) Partial sign with source signer(s).
-        if (options.expectedNetwork)
-          assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+        if (hasExpectedRoute(options))
+          assertExpectedRoute(await this.getConfig(true), options)
         signedTransaction = await transactionToBase64WithSigners(transaction)
       } else {
         const transferInstruction = getTransferSolInstruction({
@@ -441,21 +434,15 @@ export class AltudeGasStation {
           latestBlockhash,
         })
         // 3) Partial sign with source signer(s).
-        if (options.expectedNetwork)
-          assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+        if (hasExpectedRoute(options))
+          assertExpectedRoute(await this.getConfig(true), options)
         signedTransaction = await transactionToBase64WithSigners(transaction)
       }
 
       // 4) Relay broadcast request.
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
-      return this.client.sendTransaction({
-        transaction: signedTransaction,
-        ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
-        ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
-        ...(options.onDispatch && { onDispatch: options.onDispatch }),
-        ...(options.commitment !== undefined && { commitment: options.commitment }),
-      })
+      if (hasExpectedRoute(options))
+        assertExpectedRoute(await this.getConfig(true), options)
+      return this.client.sendTransaction({ ...options, transaction: signedTransaction })
     }
 
     // Avoid duplicate relay submissions from a single user action.
@@ -477,6 +464,7 @@ export class AltudeGasStation {
     options: CreateAccountOptions = {},
     signer?: GaslessTransactionSigner,
   ): Promise<CreateAccountResponse> {
+    options = { ...options, ...(options.tokens && { tokens: [...options.tokens] }) }
     const signerToUse = signer ?? options.signer
     if (!signerToUse) {
       throw new Error('createAccount() requires a signer.')
@@ -487,9 +475,9 @@ export class AltudeGasStation {
     }
 
     const execute = async (): Promise<CreateAccountResponse> => {
-      const config = await this.getConfig(options.expectedNetwork ? true : undefined)
-      assertExpectedNetwork(config, options.expectedNetwork)
-      const rpc = await this.getRpcClient()
+      const config = await this.getConfig(hasExpectedRoute(options) ? true : undefined)
+      assertExpectedRoute(config, options)
+      const rpc = await this.getRpcClient(config)
       const owner = this.#toTransactionSigner(signerToUse)
       const ownerAddress = owner.address as unknown as Address
       const tokens = options.tokens?.length ? options.tokens : [WRAPPED_SOL_MINT_ADDRESS]
@@ -509,8 +497,8 @@ export class AltudeGasStation {
       const missingTokenAccounts = tokenAccounts.filter(({ exists }) => !exists)
 
       if (missingTokenAccounts.length === 0) {
-        if (options.expectedNetwork)
-          assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+        if (hasExpectedRoute(options))
+          assertExpectedRoute(await this.getConfig(true), options)
         options.beforeDispatch?.()
         return {
           Signature: '',
@@ -572,17 +560,12 @@ export class AltudeGasStation {
         latestBlockhash,
       })
 
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
+      if (hasExpectedRoute(options))
+        assertExpectedRoute(await this.getConfig(true), options)
       const signedTransaction = await transactionToBase64WithSigners(transaction)
-      if (options.expectedNetwork)
-        assertExpectedNetwork(await this.getConfig(true), options.expectedNetwork)
-      return this.client.createAccount({
-        signedTransaction,
-        ...(options.expectedNetwork && { expectedNetwork: options.expectedNetwork }),
-        ...(options.beforeDispatch && { beforeDispatch: options.beforeDispatch }),
-        ...(options.onDispatch && { onDispatch: options.onDispatch }),
-      })
+      if (hasExpectedRoute(options))
+        assertExpectedRoute(await this.getConfig(true), options)
+      return this.client.createAccount({ ...options, signedTransaction })
     }
 
     // Avoid duplicate create-account relay submissions from a single user action.

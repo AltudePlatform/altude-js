@@ -121,7 +121,12 @@ export type WalletEvent =
       type: 'setup:progress'
       stage: 'securing-device' | 'connecting-account' | 'finishing'
     }
-  | { type: 'transaction:confirmation'; id: string; intent: WalletTransactionIntentSnapshot }
+  | {
+      type: 'transaction:confirmation'
+      id: string
+      intent: WalletTransactionIntentSnapshot
+      solanaClusterId: number
+    }
   | { type: 'transaction:complete'; id: string; result: WalletTransactionResult }
   | { type: 'transaction:error'; id: string; error: Error }
   | {
@@ -129,6 +134,7 @@ export type WalletEvent =
       id: string
       tokens: readonly string[]
       network: NonNullable<AltudeWalletConfig['network']>
+      solanaClusterId: number
     }
   | { type: 'provisioning:complete'; id: string; result: CreateAccountResponse }
   | { type: 'provisioning:error'; id: string; error: Error }
@@ -167,10 +173,23 @@ export interface WalletStore {
   delete(identityKey: string): Promise<void>
 }
 
+export type SessionTokenRecord =
+  | { revision: number; status: 'empty' }
+  | {
+      revision: number
+      status: 'active' | 'locked' | 'revocation-only'
+      sessionId: string
+      token: string
+      appId?: string
+    }
+
 export interface SessionTokenStore {
-  get(): Promise<string | null>
-  set(token: string): Promise<void>
-  clear(): Promise<void>
+  get(scope: string): Promise<SessionTokenRecord | undefined>
+  /** Atomically apply a synchronous update in this scope. Returning the current record is a no-op. */
+  update(
+    scope: string,
+    update: (record: SessionTokenRecord | undefined) => SessionTokenRecord | undefined,
+  ): Promise<SessionTokenRecord | undefined>
 }
 
 export interface WalletVaultOptions {

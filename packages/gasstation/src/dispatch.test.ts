@@ -28,6 +28,116 @@ afterEach(() => {
 
 describe('real facade and HTTP relay dispatch constraints', () => {
   it.each(['transfer', 'provisioning'] as const)(
+    'sends the approved cluster for %s and recognizes a definite server rejection',
+    async (operation) => {
+      const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
+      const bodies: unknown[] = []
+      vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+        if (url.endsWith('/api/transaction/config')) {
+          return Promise.resolve(response({ FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test',
+            Token: 'synthetic-token', RpcEnvironment: 'devnet', SolanaClusterId: 7 }))
+        }
+        expect(new URL(url).pathname).toBe(operation === 'transfer'
+          ? '/api/Transaction/send/cluster-bound' : '/api/Account/create/cluster-bound')
+        if (typeof init?.body !== 'string') throw new Error('Expected a JSON body')
+        bodies.push(JSON.parse(init.body) as unknown)
+        return Promise.resolve(response({ error: 'cluster_mismatch' }, 409))
+      }))
+      const pending = operation === 'transfer'
+        ? client.sendTransaction({ transaction: 'synthetic', expectedSolanaClusterId: 7 })
+        : client.createAccount({ signedTransaction: 'synthetic', expectedSolanaClusterId: 7 })
+      await expect(pending).rejects.toMatchObject({ code: 'RELAY_ERROR' })
+      expect(bodies).toEqual([expect.objectContaining({ ExpectedSolanaClusterId: 7 })])
+    },
+  )
+
+  it.each([undefined, 8])('does not retry after a config refresh reports cluster %s', async (id) => {
+    const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
+    let posts = 0
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/api/transaction/config')) {
+        return Promise.resolve(response({ FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test',
+          Token: 'synthetic-token', RpcEnvironment: 'devnet', SolanaClusterId: posts ? id : 7 }))
+      }
+      posts++
+      return Promise.resolve(response({}, 401))
+    }))
+    await expect(client.sendTransaction({ transaction: 'synthetic', expectedSolanaClusterId: 7 }))
+      .rejects.toMatchObject({ code: 'RPC_ERROR' })
+    expect(posts).toBe(1)
+  })
+
+  it('never retries the legacy relay path when an older server lacks the bound route', async () => {
+    const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
+    const paths: string[] = []
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      const path = new URL(url).pathname
+      if (path === '/api/transaction/config') {
+        return Promise.resolve(response({ FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test',
+          Token: 'synthetic-token', RpcEnvironment: 'devnet', SolanaClusterId: 7 }))
+      }
+      paths.push(path)
+      return Promise.resolve(response({}, 404))
+    }))
+    await expect(client.sendTransaction({ transaction: 'synthetic', expectedSolanaClusterId: 7 })).rejects.toThrow('404')
+    expect(paths).toEqual(['/api/Transaction/send/cluster-bound'])
+  })
+
+  it('does not silently submit an explicit but undefined cluster binding', async () => {
+    const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
+    const fetch = vi.fn().mockResolvedValue(response({ FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test',
+      Token: 'synthetic-token', RpcEnvironment: 'devnet' }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(client.sendTransaction({ transaction: 'synthetic', expectedSolanaClusterId: undefined as never }))
+      .rejects.toMatchObject({ code: 'RPC_ERROR' })
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it.each(['facade', 'http'] as const)('captures the signed payload and approved route at the %s boundary', async (entry) => {
+    const gs = new AltudeGasStation({ apiKey: 'dispatch-test', baseUrl: 'https://api.example.test' })
+    const release = deferred()
+    const bodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/transaction/config')) {
+        return release.promise.then(() => response({ FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test',
+          Token: 'synthetic-token', RpcEnvironment: 'devnet', SolanaClusterId: 7 }))
+      }
+      if (typeof init?.body !== 'string') throw new Error('Expected a JSON body')
+      bodies.push(JSON.parse(init.body) as unknown)
+      return Promise.resolve(response({ Signature: 'accepted' }))
+    }))
+    const options = { signedTransaction: 'first', transaction: 'first', expectedSolanaClusterId: 7, amount: 1 }
+    const submission = entry === 'facade' ? gs.send(options) : gs.client.sendTransaction(options)
+    options.signedTransaction = options.transaction = 'second'
+    options.expectedSolanaClusterId = 8
+    release.resolve()
+    await expect(submission).resolves.toMatchObject({ Signature: 'accepted' })
+    expect(bodies).toEqual([{ SignedTransaction: 'first', ExpectedSolanaClusterId: 7 }])
+  })
+
+  it('reads existing token accounts on the exact approved RPC snapshot', async () => {
+    const gs = new AltudeGasStation({ apiKey: 'dispatch-test', baseUrl: 'https://api.example.test' })
+    const configClusters = [7, 8, 7]
+    const rpcHosts: string[] = []
+    vi.stubGlobal('fetch', vi.fn((url: string | URL, init?: RequestInit) => {
+      const parsed = new URL(url)
+      if (parsed.pathname === '/api/transaction/config') {
+        const cluster = configClusters.shift()
+        return Promise.resolve(response({ FeePayer: signerAddress, RpcUrl: `https://rpc-${String(cluster ?? 0)}.example.test`,
+          Token: 'synthetic-token', RpcEnvironment: 'devnet', SolanaClusterId: cluster,
+          TokenExpiration: new Date(Date.now() + 10_000).toISOString() }))
+      }
+      rpcHosts.push(parsed.hostname)
+      if (typeof init?.body !== 'string') throw new Error('Expected an RPC JSON body')
+      const request = JSON.parse(init.body) as { id: string }
+      return Promise.resolve(response({ jsonrpc: '2.0', id: request.id, result: { context: { slot: 1 }, value: {} } }))
+    }))
+    await expect(gs.createAccount({ expectedSolanaClusterId: 7, signer: { address: signerAddress } }))
+      .rejects.toMatchObject({ code: 'RPC_ERROR' })
+    expect(rpcHosts).toEqual(['rpc-7.example.test'])
+  })
+
+  it.each(['transfer', 'provisioning'] as const)(
     'does not resubmit an accepted %s when its response is lost',
     async (operation) => {
       const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')

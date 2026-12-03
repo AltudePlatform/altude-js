@@ -21,6 +21,7 @@ import type { ExternalWalletProvider } from '@altude/wallet'
 import './styles.css'
 
 const DEMO_CODE = '246810'
+const DEMO_CLUSTER_ID = 1
 
 class DemoGasStation extends AltudeGasStation {
   constructor(apiKey: string) {
@@ -38,26 +39,30 @@ class DemoGasStation extends AltudeGasStation {
       Token: 'simulated-only',
       TokenExpiration: null,
       RpcEnvironment: 'devnet',
+      SolanaClusterId: DEMO_CLUSTER_ID,
     }
   }
 
   private async simulate(
     signer: GaslessTransactionSigner | undefined,
     details: Record<string, unknown>,
-    expectedNetwork?: string,
-    beforeDispatch?: () => void,
+    options: Pick<SendOptions, 'expectedNetwork' | 'expectedSolanaClusterId' | 'beforeDispatch'>,
   ): Promise<string> {
-    if (expectedNetwork && expectedNetwork !== 'devnet') throw new Error('Simulated network is devnet.')
+    if (options.expectedNetwork && options.expectedNetwork !== 'devnet')
+      throw new Error('Simulated network is devnet.')
+    if (options.expectedSolanaClusterId !== undefined && options.expectedSolanaClusterId !== DEMO_CLUSTER_ID)
+      throw new Error('Simulated cluster does not match approval.')
     const sign = signer?.signTransactionMessage ?? signer?.sign
     if (!sign || !signer) throw new Error('Simulation requires a transaction signer.')
     const message = new TextEncoder().encode(JSON.stringify({
       domain: 'altude-wallet-demo-simulation-v1',
       network: 'devnet',
+      solanaClusterId: DEMO_CLUSTER_ID,
       signer: signer.address,
       ...details,
     }))
     const signature = await sign.call(signer, message)
-    beforeDispatch?.()
+    options.beforeDispatch?.()
     return btoa(String.fromCharCode(...signature))
   }
 
@@ -70,7 +75,7 @@ class DemoGasStation extends AltudeGasStation {
       recipient: options.toAddress ?? options.to,
       amount: options.amount,
       token: options.token ?? null,
-    }, options.expectedNetwork, options.beforeDispatch)
+    }, options)
     return {
       Signature: signature,
       Status: 'Success',
@@ -88,7 +93,7 @@ class DemoGasStation extends AltudeGasStation {
     const signature = await this.simulate(selectedSigner, {
       operation: 'provision',
       tokens: options.tokens ?? [],
-    }, options.expectedNetwork, options.beforeDispatch)
+    }, options)
     return {
       Signature: signature,
       Status: 'Success',

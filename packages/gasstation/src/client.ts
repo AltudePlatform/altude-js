@@ -15,7 +15,7 @@
  */
 
 import { AltudeError, ALTUDE_API_URL, ALTUDE_FEE_PAYER, createAltudeClient } from '@altude/core'
-import type { SolanaNetwork } from '@altude/core'
+import type { AltudeRpcClient, SolanaNetwork } from '@altude/core'
 import { address, type Address } from './solana.js'
 import type { Lamports, Reward, Slot, TokenBalance, TransactionError, UnixTimestamp } from 'gill'
 
@@ -34,6 +34,8 @@ export interface ConfigResponse {
   RpcUrl: string
   Token: string
   RpcEnvironment: string
+  /** Stable API routing identifier; absent on older transaction-config servers. */
+  SolanaClusterId?: number
   TokenExpiration: string | null
   walletUi?: WalletUiConfiguration | null
 }
@@ -64,6 +66,7 @@ export interface WalletUiConfiguration {
 
 export interface RelayDispatchConstraints {
   expectedNetwork?: SolanaNetwork
+  expectedSolanaClusterId?: number
   /** Synchronous guard invoked after configuration awaits, immediately before each dispatch. */
   beforeDispatch?: () => void
   /** Called synchronously immediately before a relay HTTP request is dispatched. */
@@ -331,7 +334,7 @@ export class AltudeHttpClient {
   readonly #configRefreshSkewMs = 30_000
   #configCache: ConfigResponse | undefined
   #configPromise: Promise<ConfigResponse> | undefined
-  #rpcClient: ReturnType<typeof createAltudeClient> | undefined
+  readonly #rpcByConfig = new WeakMap<ConfigResponse, AltudeRpcClient>()
 
   constructor(apiKey?: string, baseUrl?: string, network: SolanaNetwork = 'mainnet-beta') {
     this.apiKey = apiKey
@@ -348,18 +351,18 @@ export class AltudeHttpClient {
     if (forceRefresh) {
       this.#configCache = undefined
       this.#configPromise = undefined
-      this.#rpcClient = undefined
     } else if (hasExpiredConfig) {
       // Token returned by /api/transaction/config is short-lived, so clear caches and reload before use.
       this.#configCache = undefined
       this.#configPromise = undefined
-      this.#rpcClient = undefined
     }
     if (this.#configCache) {
       return this.#configCache
     }
-    this.#configPromise ??= this.#loadConfig()
-    return this.#configPromise
+    const request = this.#configPromise ??= this.#loadConfig()
+    const config = await request
+    if (this.#configPromise === request) this.#configCache = config
+    return config
   }
 
   /**
@@ -368,7 +371,7 @@ export class AltudeHttpClient {
    * `AltudeGasStation.init()` behaviour where the RPC connection is
    * initialised from the config API response.
    */
-  async getRpcClient(): Promise<ReturnType<typeof createAltudeClient>> {
+  async getRpcClient(snapshot?: ConfigResponse): Promise<AltudeRpcClient> {
     if (this.isMockMode) {
       throw new AltudeError({
         code: 'RPC_ERROR',
@@ -377,15 +380,16 @@ export class AltudeHttpClient {
       })
     }
 
-    await this.#ensureConfig()
-    if (!this.#rpcClient) {
+    const config = snapshot ?? await this.getConfig()
+    const rpc = this.#rpcByConfig.get(config)
+    if (!rpc) {
       throw new AltudeError({
         code: 'RPC_ERROR',
         message: 'Altude transaction config did not initialize an RPC client.',
         remediation: 'Request fresh transaction config and retry the RPC operation.',
       })
     }
-    return this.#rpcClient
+    return rpc
   }
 
   async getBlockhash(): Promise<BlockhashResponse> {
@@ -399,14 +403,18 @@ export class AltudeHttpClient {
 
   async sendTransaction(options: SendTransactionOptions): Promise<SendTransactionResponse> {
     if (this.isMockMode) {
+      assertExpectedCluster(this.#getMockConfig(), options)
       options.beforeDispatch?.()
       options.onDispatch?.()
       return { Signature: 'MockSignature' + Math.random().toString(36).slice(2), Status: 'Success', Message: '' }
     }
-    await this.#ensureConfig()
     return this.#dispatchTransaction<SendTransactionResponse>(
-      '/api/Transaction/send',
-      { SignedTransaction: options.transaction },
+      Object.hasOwn(options, 'expectedSolanaClusterId')
+        ? '/api/Transaction/send/cluster-bound' : '/api/Transaction/send',
+      {
+        SignedTransaction: options.transaction,
+        ExpectedSolanaClusterId: options.expectedSolanaClusterId,
+      },
       options,
     )
   }
@@ -439,14 +447,18 @@ export class AltudeHttpClient {
 
   async createAccount(options: CreateAccountOptions): Promise<CreateAccountResponse> {
     if (this.isMockMode) {
+      assertExpectedCluster(this.#getMockConfig(), options)
       options.beforeDispatch?.()
       options.onDispatch?.()
       return { Signature: 'MockAccountSig' + Math.random().toString(36).slice(2), Status: 'Success', Message: '' }
     }
-    await this.#ensureConfig()
     return this.#dispatchTransaction<CreateAccountResponse>(
-      '/api/Account/create',
-      { signedTransaction: options.signedTransaction },
+      Object.hasOwn(options, 'expectedSolanaClusterId')
+        ? '/api/Account/create/cluster-bound' : '/api/Account/create',
+      {
+        signedTransaction: options.signedTransaction,
+        ExpectedSolanaClusterId: options.expectedSolanaClusterId,
+      },
       options,
     )
   }
@@ -456,7 +468,9 @@ export class AltudeHttpClient {
     body: unknown,
     constraints: RelayDispatchConstraints,
   ): Promise<T> {
-    const response = await this.#post<T>(path, body, 1, constraints)
+    const approved = { ...constraints }
+    await this.#ensureConfig()
+    const response = await this.#post<T>(path, body, 1, approved)
     return this.#normalizeTransactionResponse(response)
   }
 
@@ -1034,10 +1048,12 @@ export class AltudeHttpClient {
     let attemptLimit = retries
     const isConfigEndpoint = path.startsWith('/api/transaction/config')
     for (let attempt = 0; attempt < attemptLimit; attempt++) {
-      if (constraints?.expectedNetwork) {
+      if (constraints && (constraints.expectedNetwork || Object.hasOwn(constraints, 'expectedSolanaClusterId'))) {
         const config = await this.getConfig()
-        const actual = config.RpcEnvironment.toLowerCase()
-        if ((actual === 'mainnet' ? 'mainnet-beta' : actual) !== constraints.expectedNetwork) {
+        assertExpectedCluster(config, constraints)
+        const actual = constraints.expectedNetwork && config.RpcEnvironment.toLowerCase()
+        if (constraints.expectedNetwork &&
+            (actual === 'mainnet' ? 'mainnet-beta' : actual) !== constraints.expectedNetwork) {
           throw new AltudeError({
             code: 'RPC_ERROR',
             message: 'The authoritative RPC environment changed before relay dispatch.',
@@ -1065,10 +1081,10 @@ export class AltudeHttpClient {
             continue
           }
 
-          const uncertainSubmission =
-            constraints !== undefined &&
-            !isAuthError &&
-            !isDefiniteRelayRejection(response.status, text)
+          const definiteRejection = constraints !== undefined && !isAuthError &&
+            isDefiniteRelayRejection(response.status, text)
+          const uncertainSubmission = constraints !== undefined && !isAuthError && !definiteRejection
+          const clusterMismatch = definiteRejection && response.status === 409
           throw new AltudeError({
             code: uncertainSubmission ? 'RELAY_SUBMISSION_UNCERTAIN' : 'RELAY_ERROR',
             message: uncertainSubmission
@@ -1079,7 +1095,9 @@ export class AltudeHttpClient {
                   remediation:
                     'Check the transaction status on the selected network before asking the user to explicitly submit again.',
                 }
-              : {}),
+              : clusterMismatch
+                ? { remediation: 'Review the cluster and request a new approval.' }
+                : {}),
           })
         }
 
@@ -1114,13 +1132,12 @@ export class AltudeHttpClient {
   }
 
   async #loadConfig(): Promise<ConfigResponse> {
-    const config = await this.#get<ConfigResponse>('/api/transaction/config')
+    const config = Object.freeze(await this.#get<ConfigResponse>('/api/transaction/config'))
     const rpcClient = createAltudeClient({
       rpcUrl: config.RpcUrl,
       rpcToken: config.Token,
     })
-    this.#configCache = config
-    this.#rpcClient = rpcClient
+    this.#rpcByConfig.set(config, rpcClient)
     return config
   }
 
@@ -1149,8 +1166,20 @@ export class AltudeHttpClient {
   }
 }
 
+export function assertExpectedCluster(config: ConfigResponse, options: RelayDispatchConstraints): void {
+  if (!Object.hasOwn(options, 'expectedSolanaClusterId')) return
+  const expected = options.expectedSolanaClusterId
+  if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected <= 0 || config.SolanaClusterId !== expected) {
+    throw new AltudeError({
+      code: 'RPC_ERROR',
+      message: 'Transaction config does not match the approved Altude cluster.',
+      remediation: 'Review the cluster and request a new approval.',
+    })
+  }
+}
+
 function isDefiniteRelayRejection(status: number, text: string): boolean {
-  if (status !== 400 && status !== 429) return false
+  if (status !== 400 && status !== 409 && status !== 429) return false
   let value: unknown
   try {
     value = JSON.parse(text) as unknown
@@ -1160,6 +1189,7 @@ function isDefiniteRelayRejection(status: number, text: string): boolean {
   }
   if (!value || typeof value !== 'object') return false
   const body = value as Record<string, unknown>
+  if (status === 409) return body.error === 'cluster_mismatch'
   if (status === 429) return body.error === 'rent_protection_blocked'
   return (
     (body.isValid ?? body.IsValid) === false &&
