@@ -1,4 +1,4 @@
-export { AltudeGasStation } from './gasstation.js'
+export { AltudeGasStation, WRAPPED_SOL_MINT_ADDRESS } from './gasstation.js'
 export type {
   AltudeGasStationConfig,
   SendOptions,
@@ -12,7 +12,9 @@ export { AltudeHttpClient, createAltudeDevnetClient, createAltudeMainnetClient, 
 export type {
   BlockhashResponse,
   ConfigResponse,
+  WalletUiConfiguration,
   SendTransactionOptions,
+  RelayDispatchConstraints,
   SendTransactionResponse,
   BatchTransactionOptions,
   GetBalanceOptions,
