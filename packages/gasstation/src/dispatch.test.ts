@@ -51,20 +51,20 @@ describe('real facade and HTTP relay dispatch constraints', () => {
     },
   )
 
-  it.each([undefined, 8])('does not retry after a config refresh reports cluster %s', async (id) => {
+  it('does not refresh configuration or retry a transfer after relay authentication rejection', async () => {
     const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
-    let posts = 0
+    let requests = 0
     vi.stubGlobal('fetch', vi.fn((url: string) => {
+      requests++
       if (url.endsWith('/api/transaction/config')) {
         return Promise.resolve(response({ FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test',
-          Token: 'synthetic-token', RpcEnvironment: 'devnet', SolanaClusterId: posts ? id : 7 }))
+          Token: 'synthetic-token', RpcEnvironment: 'devnet', SolanaClusterId: 7 }))
       }
-      posts++
       return Promise.resolve(response({}, 401))
     }))
     await expect(client.sendTransaction({ transaction: 'synthetic', expectedSolanaClusterId: 7 }))
-      .rejects.toMatchObject({ code: 'RPC_ERROR' })
-    expect(posts).toBe(1)
+      .rejects.toMatchObject({ code: 'RELAY_ERROR' })
+    expect(requests).toBe(2)
   })
 
   it('never retries the legacy relay path when an older server lacks the bound route', async () => {
@@ -104,7 +104,7 @@ describe('real facade and HTTP relay dispatch constraints', () => {
       }
       if (typeof init?.body !== 'string') throw new Error('Expected a JSON body')
       bodies.push(JSON.parse(init.body) as unknown)
-      return Promise.resolve(response({ Signature: 'accepted' }))
+      return Promise.resolve(response({ Signature: 'accepted', Status: 'Queued' }))
     }))
     const options = { signedTransaction: 'first', transaction: 'first', expectedSolanaClusterId: 7, amount: 1 }
     const submission = entry === 'facade' ? gs.send(options) : gs.client.sendTransaction(options)
@@ -113,6 +113,29 @@ describe('real facade and HTTP relay dispatch constraints', () => {
     release.resolve()
     await expect(submission).resolves.toMatchObject({ Signature: 'accepted' })
     expect(bodies).toEqual([{ SignedTransaction: 'first', ExpectedSolanaClusterId: 7 }])
+  })
+
+  it.each([
+    { Signature: '', Status: '', Message: 'RPC failure', IsValid: true, Errors: null },
+    { Signature: '  ', Status: 'Queued' },
+    { Status: 'Queued' },
+    { Signature: 'unexpected' },
+    { Signature: 'unexpected', Status: 'Failed' },
+    { Signature: 'unexpected', Status: 'Queued', IsValid: false },
+  ])('reports malformed transfer acknowledgments as uncertain: %j', async (body) => {
+    const client = new AltudeHttpClient('dispatch-test', 'https://api.example.test')
+    let posts = 0
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/api/transaction/config')) return Promise.resolve(response({
+        FeePayer: signerAddress, RpcUrl: 'https://rpc.example.test', Token: 'synthetic-token',
+        RpcEnvironment: 'devnet', SolanaClusterId: 7,
+      }))
+      posts++
+      return Promise.resolve(response(body))
+    }))
+    await expect(client.sendTransaction({ transaction: 'synthetic', expectedSolanaClusterId: 7 }))
+      .rejects.toMatchObject({ code: 'RELAY_SUBMISSION_UNCERTAIN' })
+    expect(posts).toBe(1)
   })
 
   it('reads existing token accounts on the exact approved RPC snapshot', async () => {
@@ -270,14 +293,16 @@ describe('real facade and HTTP relay dispatch constraints', () => {
   )
 
   for (const operation of ['transfer', 'provisioning'] as const) {
-    it.each([
+    const interleavings = [
       'network-refresh',
       'cancel-post-sign',
       'cancel-auth-refresh',
       'network-fallback',
       'cancel-fallback',
       'cancel-network-retry',
-    ] as const)(`${operation} prevents unsafe dispatch at %s`, async (interleaving) => {
+    ] as const
+    it.each(interleavings.filter((caseName) => operation === 'provisioning' || caseName !== 'cancel-auth-refresh'))(
+      `${operation} prevents unsafe dispatch at %s`, async (interleaving) => {
       const gs = new AltudeGasStation({
         apiKey: 'dispatch-test',
         baseUrl: 'https://api.example.test',
@@ -389,7 +414,7 @@ describe('real facade and HTTP relay dispatch constraints', () => {
       }
       const error = await outcome
       if (interleaving === 'network-refresh')
-        expect(error).toMatchObject({ code: 'RPC_ERROR' })
+        expect(error).toMatchObject({ code: operation === 'transfer' ? 'RELAY_ERROR' : 'RPC_ERROR' })
       else if (
         interleaving === 'network-fallback' ||
         interleaving === 'cancel-fallback' ||

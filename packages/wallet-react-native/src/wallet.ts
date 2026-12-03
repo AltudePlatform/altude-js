@@ -1,5 +1,5 @@
-import { AltudeGasStation, getConfigNetwork } from '@altude/gasstation'
-import type { GaslessTransactionSigner, SendTransactionResponse, SolanaNetwork } from '@altude/gasstation'
+import { AltudeGasStation } from '@altude/gasstation'
+import type { GaslessTransactionSigner, SendTransactionResponse } from '@altude/gasstation'
 import { NativeWalletClient } from './client.js'
 import type { NativeWalletClientOptions } from './client.js'
 import { NativeWalletError } from './errors.js'
@@ -44,7 +44,8 @@ export type NativeWalletTransfer =
     }
 
 export type NativeWalletTransferApproval = NativeWalletTransfer & {
-  readonly network: SolanaNetwork
+  readonly network: string
+  readonly solanaClusterId: number
 }
 
 export interface AltudeNativeWalletOptions extends Omit<NativeWalletClientOptions, 'onSignedOut'> {
@@ -158,9 +159,14 @@ export class AltudeNativeWallet {
     }
     const generation = this.#generation
     const signer = await this.#authorizedSigner(generation)
-    const network = getConfigNetwork(await this.#station.getConfig(true))
+    const config = await this.#station.getConfig(true)
     this.#assertCurrent(generation)
-    const approval: NativeWalletTransferApproval = Object.freeze({ ...snapshot, network })
+    const network = config.RpcEnvironment.trim()
+    const solanaClusterId = config.SolanaClusterId
+    if (!network || typeof solanaClusterId !== 'number' || !Number.isSafeInteger(solanaClusterId) || solanaClusterId <= 0) {
+      throw new NativeWalletError('INVALID_RESPONSE', 'Transfer configuration must include a network label and stable Altude cluster ID.')
+    }
+    const approval: NativeWalletTransferApproval = Object.freeze({ ...snapshot, network, solanaClusterId })
     if (!(await authorize(approval)))
       throw new NativeWalletError('CANCELLED', 'The wallet transfer was not approved.')
     this.#assertCurrent(generation)
@@ -181,7 +187,7 @@ export class AltudeNativeWallet {
       amount: snapshot.amount,
       ...(snapshot.kind === 'spl-transfer' ? { token: snapshot.mint } : {}),
       sourceSigner: guardedSigner,
-      expectedNetwork: network,
+      expectedSolanaClusterId: approval.solanaClusterId,
       beforeDispatch: () => {
         this.#assertCurrent(generation)
         void this.state

@@ -677,7 +677,7 @@ describe('AltudeNativeWallet', () => {
     await wallet.connect()
     vi.spyOn(AltudeGasStation.prototype, 'getConfig').mockResolvedValue({
       FeePayer: 'fee-payer', RpcUrl: 'https://rpc.example.test', Token: 'token',
-      RpcEnvironment: 'devnet', TokenExpiration: null,
+      RpcEnvironment: 'devnet', SolanaClusterId: 7, TokenExpiration: null,
     })
     const send = vi
       .spyOn(AltudeGasStation.prototype, 'send')
@@ -692,13 +692,14 @@ describe('AltudeNativeWallet', () => {
     const result = await wallet.sendTransfer(intent, (snapshot) => {
       expect(Object.isFrozen(snapshot)).toBe(true)
       expect(snapshot.network).toBe('devnet')
+      expect(snapshot.solanaClusterId).toBe(7)
       intent.recipient = 'changed'
       intent.amount = 500
       return true
     })
     expect(result.Signature).toBe('signed-transfer')
     expect(send).toHaveBeenCalledWith(expect.objectContaining({
-      toAddress: 'original', amount: 7, expectedNetwork: 'devnet',
+      toAddress: 'original', amount: 7, expectedSolanaClusterId: 7,
     }))
     expect(typeof send.mock.calls[0]?.[0].beforeDispatch).toBe('function')
   })
@@ -708,7 +709,7 @@ describe('AltudeNativeWallet', () => {
     await wallet.connect()
     vi.spyOn(AltudeGasStation.prototype, 'getConfig').mockResolvedValue({
       FeePayer: 'fee-payer', RpcUrl: 'https://rpc.example.test', Token: 'token',
-      RpcEnvironment: 'devnet', TokenExpiration: null,
+      RpcEnvironment: 'devnet', SolanaClusterId: 7, TokenExpiration: null,
     })
     const send = vi.spyOn(AltudeGasStation.prototype, 'send')
     await expect(
@@ -720,21 +721,21 @@ describe('AltudeNativeWallet', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('rejects invalid network configuration before asking for approval', async () => {
+  it('rejects configuration without a stable cluster ID before asking for approval', async () => {
     const { wallet } = makeWallet()
     await wallet.connect()
     vi.spyOn(AltudeGasStation.prototype, 'getConfig').mockResolvedValue({
       FeePayer: 'fee-payer', RpcUrl: 'https://rpc.example.test', Token: 'token',
-      RpcEnvironment: 'unknown', TokenExpiration: null,
+      RpcEnvironment: 'devnet', TokenExpiration: null,
     })
     const approve = vi.fn(() => true)
     await expect(wallet.sendTransfer({
       kind: 'sol-transfer', recipient: 'recipient', amount: 1,
-    }, approve)).rejects.toMatchObject({ code: 'RPC_ERROR' })
+    }, approve)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
     expect(approve).not.toHaveBeenCalled()
   })
 
-  it('uses the normalized deployment URL for login, wallet access, and a signed transfer', async () => {
+  it.each(['accepted', 'reassigned at relay'] as const)('uses the normalized deployment URL and approved custom cluster: %s', async (outcome) => {
     const server = makeServer()
     const original = server.fetcher.getMockImplementation()
     server.fetcher.mockImplementation((input, options) => {
@@ -766,6 +767,7 @@ describe('AltudeNativeWallet', () => {
     )
     const requests: string[] = []
     let signedTransaction = ''
+    let relayCount = 0
     vi.stubGlobal(
       'fetch',
       vi.fn((input: string, init?: RequestInit) => {
@@ -778,7 +780,8 @@ describe('AltudeNativeWallet', () => {
                 FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
                 RpcUrl: 'https://rpc.example.test',
                 Token: 'token',
-                RpcEnvironment: 'devnet',
+                RpcEnvironment: 'Private Devnet',
+                SolanaClusterId: 7,
                 TokenExpiration: '2099-01-01T00:00:00Z',
               }),
             ),
@@ -805,11 +808,16 @@ describe('AltudeNativeWallet', () => {
             ),
           )
         }
-        if (input === 'https://api.altude.so/api/Transaction/send') {
+        if (input === 'https://api.altude.so/api/Transaction/send/cluster-bound') {
+          relayCount++
           expect(new Headers(init?.headers).get('X-API-Key')).toBe('client-key')
           if (typeof init?.body !== 'string') throw new Error('Expected relay body.')
-          signedTransaction = (JSON.parse(init.body) as { SignedTransaction: string })
-            .SignedTransaction
+          const payload = JSON.parse(init.body) as { SignedTransaction: string; ExpectedSolanaClusterId: number }
+          expect(payload.ExpectedSolanaClusterId).toBe(7)
+          signedTransaction = payload.SignedTransaction
+          if (outcome === 'reassigned at relay') {
+            return Promise.resolve(new Response(JSON.stringify({ error: 'cluster_mismatch' }), { status: 409 }))
+          }
           return Promise.resolve(new Response(JSON.stringify({ Signature: 'relayed', Status: 'Queued' })))
         }
         throw new Error(`Unexpected request: ${input}`)
@@ -818,7 +826,7 @@ describe('AltudeNativeWallet', () => {
     const state = await wallet.connect()
     expect(state.status).toBe('ready')
     const approve = vi.fn(() => true)
-    const result = await wallet.sendTransfer(
+    const pending = wallet.sendTransfer(
       {
         kind: 'sol-transfer',
         recipient: 'So11111111111111111111111111111111111111112',
@@ -826,11 +834,16 @@ describe('AltudeNativeWallet', () => {
       },
       approve,
     )
-    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ network: 'devnet' }))
-    expect(result.Signature).toBe('relayed')
+    if (outcome === 'accepted') await expect(pending).resolves.toMatchObject({ Signature: 'relayed' })
+    else {
+      await expect(pending).rejects.toMatchObject({ code: 'RELAY_ERROR' })
+      await expect(pending).rejects.toThrow('cluster_mismatch')
+    }
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ network: 'Private Devnet', solanaClusterId: 7 }))
+    expect(relayCount).toBe(1)
     expect(requests).toContain('https://api.altude.so/api/transaction/config')
     expect(requests).toContain('https://rpc.example.test')
-    expect(requests).toContain('https://api.altude.so/api/Transaction/send')
+    expect(requests).toContain('https://api.altude.so/api/Transaction/send/cluster-bound')
     const bytes = base64.decode(signedTransaction)
     const signatureCount = bytes[0] ?? 0
     expect(signatureCount).toBe(2)
@@ -847,7 +860,7 @@ describe('AltudeNativeWallet', () => {
     ).toBe(true)
   })
 
-  it('prevents a real relay dispatch if the wallet locks after signing', async () => {
+  it.each(['wallet locks after signing', 'same-label cluster changes before signing'] as const)('does not dispatch when %s', async (scenario) => {
     const { wallet } = makeWallet()
     await wallet.connect()
     let configCount = 0
@@ -855,10 +868,11 @@ describe('AltudeNativeWallet', () => {
     vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
       if (input.endsWith('/api/transaction/config')) {
         configCount++
-        if (configCount === 3) wallet.lock()
+        if (configCount === 3 && scenario === 'wallet locks after signing') wallet.lock()
         return Promise.resolve(new Response(JSON.stringify({
           FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
           RpcUrl: 'https://rpc.example.test', Token: 'token', RpcEnvironment: 'devnet',
+          SolanaClusterId: configCount > 1 && scenario === 'same-label cluster changes before signing' ? 8 : 7,
           TokenExpiration: '2099-01-01T00:00:00Z',
         })))
       }
@@ -872,7 +886,7 @@ describe('AltudeNativeWallet', () => {
           },
         })))
       }
-      if (input.endsWith('/api/Transaction/send')) {
+      if (input.endsWith('/api/Transaction/send/cluster-bound')) {
         relayCount++
         return Promise.resolve(new Response(JSON.stringify({ Signature: 'unexpected' })))
       }
@@ -880,8 +894,8 @@ describe('AltudeNativeWallet', () => {
     }))
     await expect(wallet.sendTransfer({
       kind: 'sol-transfer', recipient: 'So11111111111111111111111111111111111111112', amount: 1,
-    }, () => true)).rejects.toMatchObject({ code: 'SESSION' })
-    expect(configCount).toBe(3)
+    }, () => true)).rejects.toMatchObject({ code: scenario === 'wallet locks after signing' ? 'SESSION' : 'RPC_ERROR' })
+    expect(configCount).toBe(scenario === 'wallet locks after signing' ? 3 : 2)
     expect(relayCount).toBe(0)
   })
 
@@ -899,6 +913,7 @@ describe('AltudeNativeWallet', () => {
         if (input.endsWith('/api/transaction/config')) return Promise.resolve(new Response(JSON.stringify({
           FeePayer: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
           RpcUrl: 'https://rpc.example.test', Token: 'token', RpcEnvironment: 'devnet',
+          SolanaClusterId: 7,
           TokenExpiration: '2099-01-01T00:00:00Z',
         })))
         if (input.startsWith('https://rpc.example.test')) {
@@ -911,7 +926,7 @@ describe('AltudeNativeWallet', () => {
             },
           })))
         }
-        if (input.endsWith('/api/Transaction/send')) {
+        if (input.endsWith('/api/Transaction/send/cluster-bound')) {
           relayCount++
           signalDispatch?.()
           return responsePending

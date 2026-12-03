@@ -826,7 +826,7 @@ describe('AltudeHttpClient — live mode', () => {
         }),
       )
       .mockResolvedValueOnce(
-        jsonResponse({ Signature: 'TxSig123', Status: 'Success', Message: '' }),
+        jsonResponse({ Signature: 'TxSig123', Status: 'Queued', Message: '' }),
       )
 
     const client = new AltudeHttpClient('test-key', 'https://api.altude.so', 'devnet')
