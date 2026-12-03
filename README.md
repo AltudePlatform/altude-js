@@ -6,10 +6,10 @@ Production TypeScript SDK for Altude gasless Solana infrastructure.
 
 ## Production packages
 
-| Package | Description |
-|---|---|
-| [`@altude/core`](./packages/core) | Shared types, BIP-39/BIP-44 key derivation, RPC client, error taxonomy |
-| [`@altude/gasstation`](./packages/gasstation) | Gasless transaction relay via the Altude API |
+| Package                                       | Description                                                            |
+| --------------------------------------------- | ---------------------------------------------------------------------- |
+| [`@altude/core`](./packages/core)             | Shared types, BIP-39/BIP-44 key derivation, RPC client, error taxonomy |
+| [`@altude/gasstation`](./packages/gasstation) | Gasless transaction relay via the Altude API                           |
 
 Only packages in this table are supported and published. Experimental packages
 remain unpublished and carry no release commitment.
@@ -22,6 +22,19 @@ React Native SDK-owned login-to-wallet flow over the native callback broker,
 with app-scoped wallet lookup, protected local signing keys and explicit
 recovery-required handling. It remains unpublished; the coordinated API/browser
 wallet-access bridge and real-device release gates are described in its README.
+
+The in-development [`@altude/wallet`](./packages/wallet) package contains
+browser wallet primitives, API session integration, and a managed UI. It is
+not published or part of the supported production package set.
+
+The [`wallet-infrastructure-demo`](./examples/wallet-infrastructure-demo)
+SDK integration and browser-test harness shows how to mount the experimental
+wallet package's managed modal UI. It complements, rather than replaces, the
+[standalone Embedded Wallet Demo](https://github.com/AltudePlatform/Embedded-wallet-demo).
+Run it with `pnpm --filter wallet-infrastructure-demo dev`. Its simulated mode
+is the default; live mode defaults to the Altude browser broker included in
+`@altude/wallet`, using a publishable API key and an operator-enrolled exact
+website origin. An explicit direct Auth0 SPA mode remains available.
 
 ## Quick Start
 
@@ -108,6 +121,7 @@ package for React Native export checks; this does not make it publishable.
 ## Architecture
 
 Built on:
+
 - **[Gill](https://gill.web3.builders/)** — ergonomic Solana transaction utilities
 - **[@solana/rpc](https://www.npmjs.com/package/@solana/rpc)** — version-aware Solana JSON-RPC client
 - **[@scure/bip39](https://github.com/paulmillr/scure-bip39)** + **[@scure/bip32](https://github.com/paulmillr/scure-bip32)** — audited BIP-39/BIP-44

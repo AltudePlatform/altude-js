@@ -1,5 +1,21 @@
 # @altude/gasstation
 
+## 2.2.4
+
+### Patch Changes
+
+- 1d9075e: Allow transfer and account-provisioning approvals to bind to the stable Altude cluster ID and surface a relay cluster mismatch as a definite rejection.
+
+  Export the named Altude RPC client type used by Gas Station's config snapshots.
+
+- 1d9075e: Apply approval-time network and cancellation constraints to account provisioning
+  and relay dispatch, including revalidation immediately before HTTP requests.
+- 1d9075e: Avoid automatic transaction resubmission after an ambiguous relay failure and
+  return an actionable `RELAY_SUBMISSION_UNCERTAIN` error.
+- Updated dependencies [1d9075e]
+- Updated dependencies [1d9075e]
+  - @altude/core@0.1.3
+
 ## 2.2.3
 
 ### Patch Changes
