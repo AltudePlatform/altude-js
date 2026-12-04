@@ -1,6 +1,6 @@
 {
   "name": "@altude/core",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Shared types, cryptographic primitives, and RPC client for the Altude SDK",
   "keywords": [
     "solana",
