@@ -1047,6 +1047,7 @@ export class AltudeHttpClient {
     let hasRefreshedConfigAfterAuthError = false
     let attemptLimit = retries
     const isConfigEndpoint = path.startsWith('/api/transaction/config')
+    const singleTransfer = path === '/api/Transaction/send' || path === '/api/Transaction/send/cluster-bound'
     for (let attempt = 0; attempt < attemptLimit; attempt++) {
       if (constraints && (constraints.expectedNetwork || Object.hasOwn(constraints, 'expectedSolanaClusterId'))) {
         const config = await this.getConfig()
@@ -1073,17 +1074,16 @@ export class AltudeHttpClient {
 
         if (!response.ok) {
           const text = await response.text()
+          const definiteRejection = constraints !== undefined && isDefiniteRelayRejection(response.status, text)
           const isAuthError = response.status === 401 || response.status === 403
-          if (!this.isMockMode && !isConfigEndpoint && isAuthError && !hasRefreshedConfigAfterAuthError) {
+          if (!singleTransfer && !this.isMockMode && !isConfigEndpoint && isAuthError && !hasRefreshedConfigAfterAuthError) {
             hasRefreshedConfigAfterAuthError = true
             await this.getConfig(true)
             if (constraints) attemptLimit += 1
             continue
           }
 
-          const definiteRejection = constraints !== undefined && !isAuthError &&
-            isDefiniteRelayRejection(response.status, text)
-          const uncertainSubmission = constraints !== undefined && !isAuthError && !definiteRejection
+          const uncertainSubmission = constraints !== undefined && !definiteRejection && (singleTransfer || !isAuthError)
           const clusterMismatch = definiteRejection && response.status === 409
           throw new AltudeError({
             code: uncertainSubmission ? 'RELAY_SUBMISSION_UNCERTAIN' : 'RELAY_ERROR',
@@ -1101,10 +1101,24 @@ export class AltudeHttpClient {
           })
         }
 
-        return (await response.json()) as T
+        const result: unknown = await response.json()
+        if (singleTransfer) {
+          if (!result || typeof result !== 'object' || Array.isArray(result)) {
+            throw new Error('Invalid relay response.')
+          }
+          const relayResult = result as Record<string, unknown>
+          const signature = relayResult.Signature ?? relayResult.signature
+          const status = relayResult.Status ?? relayResult.status
+          if (typeof signature !== 'string' || !signature.trim() ||
+            status !== 'Queued' ||
+            relayResult.IsValid === false || relayResult.isValid === false) {
+            throw new Error('Invalid relay response.')
+          }
+        }
+        return result as T
       } catch (err) {
-        lastError = err
         if (err instanceof AltudeError) throw err
+        lastError = err
         // Retry on network errors
         if (attempt < retries - 1) {
           await sleep(200 * 2 ** attempt) // 200ms, 400ms, 800ms
@@ -1115,7 +1129,7 @@ export class AltudeHttpClient {
     throw new AltudeError({
       code: constraints ? 'RELAY_SUBMISSION_UNCERTAIN' : 'RELAY_ERROR',
       message: constraints
-        ? `The relay response for ${path} was lost; the transaction submission outcome is uncertain.`
+        ? `The relay response for ${path} was lost or invalid; the transaction submission outcome is uncertain.`
         : `Request to ${path} failed after ${retries.toString()} attempts`,
       ...(constraints
         ? {
@@ -1179,6 +1193,10 @@ export function assertExpectedCluster(config: ConfigResponse, options: RelayDisp
 }
 
 function isDefiniteRelayRejection(status: number, text: string): boolean {
+  if (status === 401) return true
+  if (status === 400 &&
+      (text.trim() === 'Invalid transaction request.' ||
+       text.trim() === JSON.stringify('Invalid transaction request.'))) return true
   if (status !== 400 && status !== 409 && status !== 429) return false
   let value: unknown
   try {
@@ -1187,7 +1205,7 @@ function isDefiniteRelayRejection(status: number, text: string): boolean {
     if (error instanceof SyntaxError) return false
     throw error
   }
-  if (!value || typeof value !== 'object') return false
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const body = value as Record<string, unknown>
   if (status === 409) return body.error === 'cluster_mismatch'
   if (status === 429) return body.error === 'rent_protection_blocked'
