@@ -81,6 +81,28 @@ intended network before deciding whether to submit again; do not retry
 automatically. A successful relay acknowledgment requires `Status: "Queued"`
 and a non-empty signature; a malformed success response is uncertain.
 
+## Lazorkit and Kora
+
+Use `AltudeKoraClient` on your server with a Devnet API key enrolled for
+Lazorkit sponsorship. The browser SDK still handles passkeys and constructs
+the JSON-RPC requests. Authenticate your relay route before forwarding them.
+
+```ts
+import { AltudeKoraClient, isKoraRequest } from '@altude/gasstation'
+
+const kora = new AltudeKoraClient({ apiKey: process.env.ALTUDE_API_KEY ?? '' })
+
+export function forwardKora(body: unknown, signal: AbortSignal) {
+  if (!isKoraRequest(body)) throw new Error('Invalid Kora request.')
+  return kora.request(body, signal)
+}
+```
+
+The client returns a `Response` without consuming its body or retrying. Keep
+the HTTP status and JSON-RPC error data (including a transaction signature,
+if present). If a send's outcome is uncertain, check Devnet before trying
+again. Do not send your Altude API key to the browser.
+
 ## What's included
 
 - `AltudeGasStation` — high-level client (`send`, `createAccount`, `closeAccount`,
