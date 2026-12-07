@@ -91,7 +91,7 @@ pnpm typecheck
 `release-manifest.json` at the repo root is the single source of truth for which packages are published to npm:
 
 ```json
-{ "publish": ["@altude/core", "@altude/gasstation"] }
+{ "publish": ["@altude/core", "@altude/gasstation", "@altude/wallet", "@altude/wallet-react-native"] }
 ```
 
 The manifest is an explicit release allowlist. A workspace package is not

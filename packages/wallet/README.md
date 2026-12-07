@@ -1,8 +1,8 @@
 # @altude/wallet
 
 Browser wallet infrastructure for locally held Solana keys, Altude API sessions,
-and optional Gas Station sponsorship. This package is in development and is
-**not included in the production release allowlist**.
+and optional Gas Station sponsorship. This package is in development; its
+release is subject to the runtime, API, and custody reviews below.
 
 ## Integration
 
@@ -451,9 +451,8 @@ is implemented; the recovery control remains unavailable.
 ## Runtime and support
 
 This package currently targets secure browser contexts with IndexedDB, Web
-Crypto, and optional WebAuthn PRF. It is intentionally omitted from
-`release-manifest.json` until browser runtime, API, and custody contracts are
-fully reviewed and the package is promoted.
+Crypto, and optional WebAuthn PRF. Do not publish until browser runtime, API,
+and custody contracts are fully reviewed.
 
 Run `pnpm --filter @altude/wallet test:browser` to exercise the browser entry
 point with real browser Web Crypto and IndexedDB in Microsoft Edge. Set
