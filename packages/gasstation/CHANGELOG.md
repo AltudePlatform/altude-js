@@ -1,5 +1,17 @@
 # @altude/gasstation
 
+## 2.2.5
+
+### Patch Changes
+
+- 707c86d: Recheck approved transfer networks and cancellation before relay dispatch.
+- 707c86d: Classify only API-proven pre-processing rejections as `RELAY_ERROR`; ambiguous
+  relay outcomes remain `RELAY_SUBMISSION_UNCERTAIN`. Neither outcome triggers
+  automatic resubmission. Treat success responses without a queued status and
+  non-empty signature as uncertain.
+- Updated dependencies [707c86d]
+  - @altude/core@0.1.4
+
 ## 2.2.4
 
 ### Patch Changes
