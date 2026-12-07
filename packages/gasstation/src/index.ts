@@ -27,3 +27,5 @@ export type {
   SwapResponse,
   PriorityLevelWithMaxLamports,
 } from './client.js'
+export { AltudeKoraClient, isKoraRequest } from './kora.js'
+export type { AltudeKoraClientOptions, KoraRequest } from './kora.js'
