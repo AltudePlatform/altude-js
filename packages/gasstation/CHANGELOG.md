@@ -1,5 +1,13 @@
 # @altude/gasstation
 
+## 2.3.0
+
+### Minor Changes
+
+- 2489da2: Add the server-side `AltudeKoraClient` for Devnet fee sponsorship through
+  `POST /api/kora`. It forwards Lazorkit JSON-RPC requests without retries or
+  redirects and preserves the HTTP response for the caller.
+
 ## 2.2.5
 
 ### Patch Changes
