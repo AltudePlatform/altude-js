@@ -105,8 +105,13 @@ pnpm manifest:check  # verifies everything is in sync (run in CI)
 ```
 
 The release workflow builds, lints, typechecks and tests the packages listed in
-the manifest. It also builds the experimental `@altude/wallet-react-native`
-package for React Native export checks; this does not make it publishable.
+the manifest, including `@altude/wallet-react-native`, which is now eligible for
+Changesets publishing. React Native export checks are additional validation, not
+a publication safeguard. Before merging this release-enabling change, complete
+the [browser wallet runtime, API, and custody reviews](packages/wallet/README.md)
+and the [native wallet integrated release gates](packages/wallet-react-native/README.md#integrated-release-gates),
+including backend HTTP interoperability, deployment and migration verification,
+and real iOS/Android sign-in and transfer validation.
 
 ### Workflow
 
