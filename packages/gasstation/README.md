@@ -86,6 +86,7 @@ and a non-empty signature; a malformed success response is uncertain.
 Use `AltudeKoraClient` on your server with a Devnet API key enrolled for
 Lazorkit sponsorship. The browser SDK still handles passkeys and constructs
 the JSON-RPC requests. Authenticate your relay route before forwarding them.
+The SDK sends requests to `https://api.altude.so/api/kora`; there is no base URL to configure.
 
 ```ts
 import { AltudeKoraClient, isKoraRequest } from '@altude/gasstation'
