@@ -1,5 +1,7 @@
 import { ALTUDE_API_URL, AltudeError } from '@altude/core'
 
+const KORA_URL = `${ALTUDE_API_URL}/api/kora`
+
 type KoraEnvelope = {
   jsonrpc: '2.0'
   id?: string | number | null
@@ -28,19 +30,16 @@ export function isKoraRequest(value: unknown): value is KoraRequest {
 
 export interface AltudeKoraClientOptions {
   apiKey: string
-  baseUrl?: string
   fetch?: typeof fetch
 }
 
 /** Server-side transport for the opt-in Devnet Kora endpoint. */
 export class AltudeKoraClient {
   readonly #apiKey: string
-  readonly #url: string
   readonly #fetch: typeof fetch
 
   constructor(options: AltudeKoraClientOptions) {
     this.#apiKey = options.apiKey.trim()
-    this.#url = `${(options.baseUrl ?? ALTUDE_API_URL).replace(/\/+$/, '')}/api/kora`
     this.#fetch = options.fetch ?? globalThis.fetch
   }
 
@@ -51,7 +50,7 @@ export class AltudeKoraClient {
     }
     const body = JSON.stringify(request)
     try {
-      return await this.#fetch(this.#url, {
+      return await this.#fetch(KORA_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-API-Key': this.#apiKey },
         redirect: 'error',

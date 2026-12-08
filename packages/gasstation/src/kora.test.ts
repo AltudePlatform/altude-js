@@ -9,7 +9,7 @@ const send = {
 const discovery = { jsonrpc: '2.0', id: 0, method: 'getPayerSigner', params: [] } satisfies KoraRequest
 
 function transport(fetch: typeof globalThis.fetch, apiKey = 'server-test-key') {
-  return new AltudeKoraClient({ apiKey, baseUrl: 'https://api.example.test/', fetch })
+  return new AltudeKoraClient({ apiKey, fetch })
 }
 
 describe('Kora transport', () => {
@@ -19,12 +19,20 @@ describe('Kora transport', () => {
     const signal = new AbortController().signal
     const response = await transport(upstream).request(send, signal)
     expect(upstream).toHaveBeenCalledTimes(1)
-    expect(upstream).toHaveBeenCalledWith('https://api.example.test/api/kora', {
+    expect(upstream).toHaveBeenCalledWith('https://api.altude.so/api/kora', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': 'server-test-key' },
       body: JSON.stringify(send), redirect: 'error', signal,
     })
     expect(response.status).toBe(503)
     await expect(response.json()).resolves.toEqual(envelope)
+  })
+
+  it('does not send the API key to a legacy base URL supplied at runtime', async () => {
+    const upstream = vi.fn<typeof fetch>().mockResolvedValue(new Response())
+    const legacyOptions = { apiKey: 'server-test-key', baseUrl: 'https://api.example.test', fetch: upstream }
+    await new AltudeKoraClient(legacyOptions).request(discovery)
+    expect(upstream).toHaveBeenCalledTimes(1)
+    expect(upstream.mock.calls[0]?.[0]).toBe('https://api.altude.so/api/kora')
   })
 
   it('does not retry or mask a submission when the response is lost', async () => {
