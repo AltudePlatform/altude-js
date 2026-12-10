@@ -1,5 +1,11 @@
 # @altude/gasstation
 
+## 3.0.0
+
+### Major Changes
+
+- d9c9684: Remove `baseUrl` from `AltudeKoraClientOptions`. The client always sends Kora requests to `https://api.altude.so/api/kora`. If you passed `baseUrl`, remove it when constructing the client.
+
 ## 2.3.0
 
 ### Minor Changes
