@@ -1427,6 +1427,45 @@ describe('mountWalletUI', () => {
     unmount()
   })
 
+  it.each([
+    [{ balance: false, createTokenAccount: false }, false, false],
+    [{ balance: false }, false, true],
+    [{ createTokenAccount: false }, true, false],
+    [{ balance: true, createTokenAccount: true }, true, true],
+  ])('controls dashboard shortcuts independently', (dashboardActions, balance, createTokenAccount) => {
+    const { wallet, container } = createUiHarness(connectedUiState())
+    const unmount = mountWalletUI(container, wallet, { dashboardActions })
+    const labels = [...container.querySelectorAll('button')].map((control) => control.textContent)
+    expect(labels.includes('Check balance')).toBe(balance)
+    expect(labels.includes('Create token account')).toBe(createTokenAccount)
+    expect(labels).toContain('Lock wallet')
+    expect(labels).toContain('Sign out')
+    unmount()
+  })
+
+  it('keeps provisioning confirmation available with shortcuts hidden', async () => {
+    const { wallet, mocks, container, emit } = createUiHarness(connectedUiState())
+    const unmount = mountWalletUI(container, wallet, {
+      dashboardActions: { balance: false, createTokenAccount: false },
+    })
+    emit({ type: 'provisioning:confirmation', id: 'hidden-shortcut', tokens: ['mint'], network: 'devnet', solanaClusterId: 7 })
+    clickControl(requireElement(container, '[aria-label="Token account confirmation hidden-shortcut"]'), 'Confirm and create')
+    await vi.waitFor(() => expect(mocks.approveProvisioning).toHaveBeenCalledWith('hidden-shortcut'))
+    unmount()
+  })
+
+  it('hides the balance shortcut for external Solana wallets', () => {
+    const state: WalletState = {
+      ...connectedUiState(), custody: 'external', session: null,
+      externalChain: 'solana', externalProviderId: 'phantom',
+    }
+    const { wallet, container } = createUiHarness(state)
+    const unmount = mountWalletUI(container, wallet, { dashboardActions: { balance: false } })
+    expect(container.textContent).not.toContain('Check balance')
+    expect(container.textContent).toContain('Disconnect wallet')
+    unmount()
+  })
+
   it.each(['embedded', 'local'] as const)('exposes managed actions for %s custody without implying a local API session', async (custody) => {
     const { wallet, mocks, container, setState } = createUiHarness(connectedUiState(custody))
     mocks.canUseLocalPasskey = true

@@ -1,10 +1,31 @@
-# Wallet SDK browser fixture
+# Wallet SDK browser example
 
-This offline fixture exercises the experimental `@altude/wallet` managed UI.
-It uses simulated authentication and transactions; it does not contact the
-Altude API or submit to Solana. The simulated OTP is `246810`.
+Run `pnpm --filter wallet-infrastructure-demo dev` from the repository root,
+open the URL printed by Vite, and choose **Mock** or **Live**. Mock is offline
+and uses the simulated OTP `246810`. For live mode, enter a **client-safe API
+key**. The API URL defaults to `https://api.altude.so` and can be changed for
+another deployment.
+Mock sign-in includes short simulated delays so the wallet setup progress is visible.
+Do not enter a server-secret key. The key stays in the page's memory and is not
+saved by the example.
 
-Run `pnpm --filter wallet-infrastructure-demo dev` from the repository root.
-For the live reference application, see the
-[Embedded Wallet Demo](https://github.com/AltudePlatform/Embedded-wallet-demo).
-SDK integration details are in [`packages/wallet/README.md`](../../packages/wallet/README.md).
+The example uses the API-key-scoped network configuration from the selected
+deployment. It uses real backend services: approved wallet operations may
+submit real transactions. The browser broker must be deployed and support wallet
+access binding v1, and an operator must enroll the exact Vite origin and configure
+CORS and sign-in providers. An API key alone cannot configure those backend
+prerequisites. Service deployment and origin enrollment are not verified by
+this example.
+
+The server's wallet UI configuration determines available methods and SMS
+consent. If it is absent, email and broker-discovered social providers are the
+only fallbacks; SMS requires server-provided settings and consent copy.
+The sample hides balance and token-account dashboard shortcuts; the SDK
+`dashboardActions` option can show or hide them independently.
+
+The offline browser-test fixture remains available at `/fixture.html`: it uses
+simulated authentication and transactions, does not contact the Altude API or
+Solana, and uses OTP `246810`.
+
+The wallet package is experimental. See [`packages/wallet/README.md`](../../packages/wallet/README.md)
+for SDK and broker setup details.

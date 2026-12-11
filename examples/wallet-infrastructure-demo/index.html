@@ -3,11 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Offline wallet SDK browser fixture." />
-    <title>Wallet SDK fixture</title>
+    <meta name="description" content="Altude wallet SDK example." />
+    <title>Wallet SDK example</title>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.ts"></script>
+    <main>
+      <h1>Wallet SDK example</h1>
+      <p>Connect using a client-safe Altude API key. Approved actions may submit real transactions.</p>
+      <form id="wallet-form">
+        <label for="mode">Mode</label>
+        <select id="mode" name="mode">
+          <option value="mock">Mock (offline)</option>
+          <option value="live">Live</option>
+        </select>
+        <p id="mode-description">Mock mode: simulated only. OTP: 246810. No live requests.</p>
+        <div id="live-settings" hidden>
+          <label for="api-url">API URL</label>
+          <input id="api-url" name="apiUrl" type="url" value="https://api.altude.so" required />
+          <label for="api-key">API key</label>
+          <input id="api-key" name="apiKey" type="password" autocomplete="off" required />
+        </div>
+        <button type="submit">Open wallet</button>
+      </form>
+      <p id="status" role="alert"></p>
+    </main>
+    <script type="module" src="/src/live.ts"></script>
   </body>
 </html>

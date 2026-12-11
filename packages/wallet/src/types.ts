@@ -244,5 +244,10 @@ export interface WalletUiOptions {
   socialProviders?: readonly string[]
   /** API walletUi settings; when present, authMethods is an allowlist. */
   walletUi?: WalletUiConfiguration | null
+  /** Controls dashboard shortcuts only; omitted actions remain visible by default. */
+  dashboardActions?: {
+    balance?: boolean
+    createTokenAccount?: boolean
+  }
   onClose?: () => void
 }

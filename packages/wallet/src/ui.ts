@@ -1030,14 +1030,16 @@ export function mountWalletUI(
       content.append(accountActions)
       const walletActions = document.createElement('div')
       walletActions.className = 'actions'
-      walletActions.append(createBalanceForm())
+      if (options.dashboardActions?.balance !== false) walletActions.append(createBalanceForm())
       if (state.protection === 'device-local' && wallet.canUseLocalPasskey) {
         walletActions.append(button('Protect with passkey', () => run(() => wallet.protectWithPasskey()), true))
       }
-      walletActions.append(
-        button('Lock wallet', () => run(() => wallet.lock()), true),
-        button('Create token account', requestProvisioning, true, provisioningRequested || provisioning.size > 0),
-      )
+      walletActions.append(button('Lock wallet', () => run(() => wallet.lock()), true))
+      if (options.dashboardActions?.createTokenAccount !== false) {
+        walletActions.append(
+          button('Create token account', requestProvisioning, true, provisioningRequested || provisioning.size > 0),
+        )
+      }
       content.append(walletActions)
       const recoveryHelp = document.createElement('p')
       recoveryHelp.id = recoveryHelpId
@@ -1076,7 +1078,7 @@ export function mountWalletUI(
       } else {
         const actions = document.createElement('div')
         actions.className = 'actions'
-        if (state.custody !== 'external' || state.externalChain === 'solana') {
+        if (options.dashboardActions?.balance !== false && (state.custody !== 'external' || state.externalChain === 'solana')) {
           actions.append(createBalanceForm())
         }
         if (state.custody === 'external' && state.externalChain === 'evm') {
