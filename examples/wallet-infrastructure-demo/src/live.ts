@@ -41,7 +41,7 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault()
   const mode = modeInput.value
   const apiKey = apiKeyInput.value.trim()
-  const apiBaseUrl = apiUrlInput.value.trim()
+  const apiBaseUrl = apiUrlInput.value.trim().replace(/\/+$/, '')
   if (mode === 'live' && !apiKey) {
     status.textContent = 'Enter a client-safe API key.'
     return

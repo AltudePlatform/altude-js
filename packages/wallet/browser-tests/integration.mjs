@@ -642,7 +642,11 @@ async function testDemo(browser) {
     await openButton.click()
     await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
     await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
-    await urlInput.fill('https://alternate.example.test')
+    await urlInput.fill('https://alternate.example.test///')
+    await openButton.click()
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
+    await urlInput.fill('https://alternate.example.test/')
     await openButton.click()
     await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
     assert.deepEqual(requests.map(({ host, path, key }) => [host, path, key]), [
