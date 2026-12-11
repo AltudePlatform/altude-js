@@ -41,6 +41,7 @@ const wallet = new AltudeWallet({
 const unmount = mountWalletUI(document.querySelector('#wallet')!, wallet, {
   presentation: 'modal', // "inline" or "fullscreen" are also supported
   title: 'Altude',
+  dashboardActions: { balance: false, createTokenAccount: false },
   socialProviders: broker.socialProviders,
   walletUi: await wallet.getWalletUiConfiguration(),
 })
@@ -54,6 +55,10 @@ const stopListening = wallet.onEvent((event) => {
   }
 })
 ```
+
+The optional `dashboardActions` settings hide or show the managed UI's balance
+and token-account shortcuts independently. Both default to visible. They do not
+disable headless APIs, wallet safety controls, or transaction confirmations.
 
 ### Browser broker deployment and protocol
 
