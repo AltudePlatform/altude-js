@@ -9,6 +9,9 @@ Mock sign-in includes short simulated delays so the wallet setup progress is vis
 Do not enter a server-secret key. The key stays in the page's memory and is not
 saved by the example.
 
+After closing the wallet, mode and connection settings stay disabled until any
+in-flight wallet activity finishes. Closing the modal does not cancel sign-in.
+
 The example uses the API-key-scoped network configuration from the selected
 deployment. It uses real backend services: approved wallet operations may
 submit real transactions. The browser broker must be deployed and support wallet

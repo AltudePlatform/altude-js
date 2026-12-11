@@ -60,7 +60,37 @@ form.addEventListener('submit', async (event) => {
         : createDemoWallet('fixture-only', 'https://wallet-api.demo.invalid', [])
       const walletUi = broker ? await wallet.getWalletUiConfiguration() : null
       openWallet = () => {
-        const unmount = mountWalletUI(document.body, wallet, {
+        let pendingWork = 0
+        let closed = false
+        const releaseForm = () => {
+          if (!closed || pendingWork !== 0) return
+          status.textContent = ''
+          modeInput.disabled = false
+          button.disabled = false
+          updateFormAvailability()
+        }
+        // Keep the form locked until every operation started by this UI has settled.
+        const trackedWallet = new Proxy(wallet, {
+          get(target, property) {
+            const value: unknown = Reflect.get(target, property, target)
+            if (typeof value !== 'function') return value
+            return (...args: unknown[]) => {
+              const result: unknown = Reflect.apply(value, target, args)
+              if (result instanceof Promise) {
+                pendingWork += 1
+                void result.then(() => {
+                  pendingWork -= 1
+                  releaseForm()
+                }, () => {
+                  pendingWork -= 1
+                  releaseForm()
+                })
+              }
+              return result
+            }
+          },
+        })
+        const unmount = mountWalletUI(document.body, trackedWallet, {
           presentation: 'modal',
           socialProviders: broker?.socialProviders ?? [],
           walletUi,
@@ -69,9 +99,9 @@ form.addEventListener('submit', async (event) => {
           dashboardActions: { balance: false, createTokenAccount: false },
           onClose: () => {
             unmount()
-            modeInput.disabled = false
-            button.disabled = false
-            updateFormAvailability()
+            closed = true
+            if (pendingWork > 0) status.textContent = 'Waiting for wallet activity to finish before changing settings.'
+            releaseForm()
           },
         })
       }
