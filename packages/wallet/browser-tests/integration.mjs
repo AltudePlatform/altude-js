@@ -509,13 +509,13 @@ async function testDemo(browser) {
   const { createServer: createViteServer } = await import(new URL('./dist/node/index.js', vitePackage))
   const vite = await createViteServer({
     root: demoRoot, configFile: false, logLevel: 'silent',
-    server: { host: '127.0.0.1', port: 0, strictPort: false },
+    server: { host: 'localhost', port: 0, strictPort: false },
   })
   let page
   try {
     await vite.listen()
     const port = vite.httpServer.address().port
-    const origin = `http://127.0.0.1:${port}`
+    const origin = `http://localhost:${port}`
     page = await browser.newPage()
     const external = []
     await page.route('**/*', async (route) => {
@@ -573,6 +573,13 @@ async function testDemo(browser) {
 
     await page.close()
     page = await browser.newPage()
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+      protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal',
+      hasResidentKey: true, hasUserVerification: true, hasPrf: true,
+      isUserVerified: true, automaticPresenceSimulation: true,
+    } })
     const requests = []
     const unexpected = []
     await page.route('**/*', async (route) => {
@@ -623,6 +630,13 @@ async function testDemo(browser) {
     await mockDialog.locator('.account-identity').waitFor()
     assert.equal(await mockDialog.getByRole('button', { name: 'Check balance' }).count(), 0)
     assert.equal(await mockDialog.getByRole('button', { name: 'Create token account' }).count(), 0)
+    const protect = mockDialog.getByRole('button', { name: 'Protect with passkey', exact: true })
+    await protect.click({ timeout: 5000 })
+    await protect.waitFor({ state: 'hidden', timeout: 5000 })
+    await mockDialog.getByRole('button', { name: 'Lock wallet', exact: true }).click({ timeout: 5000 })
+    await mockDialog.getByRole('button', { name: 'Unlock with passkey', exact: true }).click({ timeout: 5000 })
+    await mockDialog.locator('.account-identity').waitFor({ timeout: 5000 })
+    assert.equal(await mockDialog.getByRole('button', { name: 'Sign out', exact: true }).isEnabled(), true)
     assert.deepEqual(requests, [], 'mock mode must not contact the live API')
     await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
     await modeInput.selectOption('live')

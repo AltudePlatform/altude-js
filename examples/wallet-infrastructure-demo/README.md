@@ -23,10 +23,12 @@ this example.
 The server's wallet UI configuration determines available methods and SMS
 consent. If it is absent, email and broker-discovered social providers are the
 only fallbacks; SMS requires server-provided settings and consent copy.
-The sample hides balance, token-account, passkey-protection, and lock dashboard
-shortcuts; the SDK `dashboardActions` option can show or hide them independently.
-Existing locked wallets can still be unlocked. This simplified sample does not
-offer a replacement UI for protecting or locking a wallet.
+The sample hides the balance and token-account dashboard shortcuts. Lock,
+unlock, and sign-out remain available, as does passkey protection on supported
+browsers. Use the `localhost` URL printed by Vite for local passkey testing;
+WebAuthn does not accept a numeric loopback address as the relying-party ID.
+The SDK `dashboardActions` option lets integrators configure these shortcuts
+independently.
 
 The offline browser-test fixture remains available at `/fixture.html`: it uses
 simulated authentication and transactions, does not contact the Altude API or

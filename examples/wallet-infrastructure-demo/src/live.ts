@@ -99,8 +99,6 @@ form.addEventListener('submit', async (event) => {
           dashboardActions: {
             balance: false,
             createTokenAccount: false,
-            protectWithPasskey: false,
-            lockWallet: false,
           },
           onClose: () => {
             unmount()
