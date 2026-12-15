@@ -96,7 +96,12 @@ form.addEventListener('submit', async (event) => {
           walletUi,
           authMethods: { emailOtp: true, smsOtp: !broker, socialProviders: broker?.socialProviders ?? [] },
           ...(!broker ? { legal: { smsConsentText: 'I agree to receive a simulated sign-in code by SMS.' } } : {}),
-          dashboardActions: { balance: false, createTokenAccount: false },
+          dashboardActions: {
+            balance: false,
+            createTokenAccount: false,
+            protectWithPasskey: false,
+            lockWallet: false,
+          },
           onClose: () => {
             unmount()
             closed = true

@@ -1031,16 +1031,18 @@ export function mountWalletUI(
       const walletActions = document.createElement('div')
       walletActions.className = 'actions'
       if (options.dashboardActions?.balance !== false) walletActions.append(createBalanceForm())
-      if (state.protection === 'device-local' && wallet.canUseLocalPasskey) {
+      if (options.dashboardActions?.protectWithPasskey !== false && state.protection === 'device-local' && wallet.canUseLocalPasskey) {
         walletActions.append(button('Protect with passkey', () => run(() => wallet.protectWithPasskey()), true))
       }
-      walletActions.append(button('Lock wallet', () => run(() => wallet.lock()), true))
+      if (options.dashboardActions?.lockWallet !== false) {
+        walletActions.append(button('Lock wallet', () => run(() => wallet.lock()), true))
+      }
       if (options.dashboardActions?.createTokenAccount !== false) {
         walletActions.append(
           button('Create token account', requestProvisioning, true, provisioningRequested || provisioning.size > 0),
         )
       }
-      content.append(walletActions)
+      if (walletActions.childElementCount > 0) content.append(walletActions)
       const recoveryHelp = document.createElement('p')
       recoveryHelp.id = recoveryHelpId
       recoveryHelp.className = 'account-help'

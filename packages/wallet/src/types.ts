@@ -248,6 +248,8 @@ export interface WalletUiOptions {
   dashboardActions?: {
     balance?: boolean
     createTokenAccount?: boolean
+    protectWithPasskey?: boolean
+    lockWallet?: boolean
   }
   onClose?: () => void
 }
