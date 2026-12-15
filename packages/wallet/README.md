@@ -41,6 +41,7 @@ const wallet = new AltudeWallet({
 const unmount = mountWalletUI(document.querySelector('#wallet')!, wallet, {
   presentation: 'modal', // "inline" or "fullscreen" are also supported
   title: 'Altude',
+  dashboardActions: { balance: false, createTokenAccount: false },
   socialProviders: broker.socialProviders,
   walletUi: await wallet.getWalletUiConfiguration(),
 })
@@ -54,6 +55,12 @@ const stopListening = wallet.onEvent((event) => {
   }
 })
 ```
+
+The optional `dashboardActions` settings hide or show the managed UI's balance,
+token-account, passkey protection, and lock shortcuts independently. All default
+to visible when available. They do not disable headless APIs, unlock controls,
+or transaction confirmations. Hiding passkey protection and lock removes those
+protections from the managed UI; applications should provide an alternative.
 
 ### Browser broker deployment and protocol
 

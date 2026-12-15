@@ -31,6 +31,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:browser": "node browser-tests/integration.mjs",
+    "test:browser:demo": "node browser-tests/demo-live-work.mjs",
     "lint": "eslint src",
     "clean": "rm -rf dist"
   },

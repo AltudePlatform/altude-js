@@ -509,13 +509,13 @@ async function testDemo(browser) {
   const { createServer: createViteServer } = await import(new URL('./dist/node/index.js', vitePackage))
   const vite = await createViteServer({
     root: demoRoot, configFile: false, logLevel: 'silent',
-    server: { host: '127.0.0.1', port: 0, strictPort: false },
+    server: { host: 'localhost', port: 0, strictPort: false },
   })
   let page
   try {
     await vite.listen()
     const port = vite.httpServer.address().port
-    const origin = `http://127.0.0.1:${port}`
+    const origin = `http://localhost:${port}`
     page = await browser.newPage()
     const external = []
     await page.route('**/*', async (route) => {
@@ -524,7 +524,7 @@ async function testDemo(browser) {
         await route.abort()
       } else await route.continue()
     })
-    await page.goto(origin)
+    await page.goto(`${origin}/fixture.html`)
     await page.getByRole('button', { name: 'Open wallet', exact: true }).click()
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('textbox', { name: 'Email address' }).fill('demo@example.test')
@@ -570,6 +570,109 @@ async function testDemo(browser) {
       assert.match(result.Message ?? result.message, /Simulated/)
     }
     assert.deepEqual(external, [], 'simulated demo must make no external requests')
+
+    await page.close()
+    page = await browser.newPage()
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+      protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal',
+      hasResidentKey: true, hasUserVerification: true, hasPrf: true,
+      isUserVerified: true, automaticPresenceSimulation: true,
+    } })
+    const requests = []
+    const unexpected = []
+    await page.route('**/*', async (route) => {
+      if (new URL(route.request().url()).origin === origin) return route.continue()
+      unexpected.push(route.request().url())
+      await route.abort()
+    })
+    await page.route(/^https:\/\/(api\.altude\.so|alternate\.example\.test)\//, async (route) => {
+      const request = route.request()
+      const headers = {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
+      }
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+      const path = new URL(request.url()).pathname
+      const key = request.headers()['x-api-key']
+      requests.push({ host: new URL(request.url()).host, path, key })
+      if (key === 'invalid-key') {
+        await route.fulfill({ status: 403, headers, json: {} })
+      } else if (path === '/api/browser-wallet/config') {
+        await route.fulfill({ headers, json: {
+          AppId: 'test-app', WalletAccessVersion: 1, EmailOtp: true, SmsOtp: false, SocialProviders: [],
+        } })
+      } else if (path === '/api/transaction/config') {
+        await route.fulfill({ headers, json: {
+          FeePayer: '11111111111111111111111111111111', RpcUrl: 'https://rpc.example.test',
+          Token: 'test', TokenExpiration: null, RpcEnvironment: 'devnet',
+          walletUi: { authMethods: { emailOtp: true } },
+        } })
+      } else {
+        await route.abort()
+      }
+    })
+    await page.goto(origin)
+    const keyInput = page.getByLabel('API key')
+    const urlInput = page.getByLabel('API URL')
+    const modeInput = page.getByLabel('Mode')
+    const openButton = page.getByRole('button', { name: 'Open wallet', exact: true })
+    assert.equal(await modeInput.inputValue(), 'mock')
+    await openButton.click()
+    const mockDialog = page.getByRole('dialog')
+    await mockDialog.getByRole('textbox', { name: 'Email address' }).fill('sample@example.test')
+    await mockDialog.getByRole('button', { name: 'Send code', exact: true }).click()
+    await mockDialog.getByRole('textbox', { name: 'Digit 1 of 6' }).pressSequentially('246810')
+    await mockDialog.getByRole('heading', { name: 'Confirming your sign-in' }).waitFor()
+    await mockDialog.getByRole('heading', { name: 'Connecting your account' }).waitFor()
+    await mockDialog.locator('.account-identity').waitFor()
+    assert.equal(await mockDialog.getByRole('button', { name: 'Check balance' }).count(), 0)
+    assert.equal(await mockDialog.getByRole('button', { name: 'Create token account' }).count(), 0)
+    const protect = mockDialog.getByRole('button', { name: 'Protect with passkey', exact: true })
+    await protect.click({ timeout: 5000 })
+    await protect.waitFor({ state: 'hidden', timeout: 5000 })
+    await mockDialog.getByRole('button', { name: 'Lock wallet', exact: true }).click({ timeout: 5000 })
+    await mockDialog.getByRole('button', { name: 'Unlock with passkey', exact: true }).click({ timeout: 5000 })
+    await mockDialog.locator('.account-identity').waitFor({ timeout: 5000 })
+    assert.equal(await mockDialog.getByRole('button', { name: 'Sign out', exact: true }).isEnabled(), true)
+    assert.deepEqual(requests, [], 'mock mode must not contact the live API')
+    await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
+    await modeInput.selectOption('live')
+    assert.equal(await urlInput.inputValue(), 'https://api.altude.so')
+    await keyInput.fill('invalid-key')
+    await openButton.click()
+    await page.getByRole('alert').getByText(/HTTP 403/).waitFor()
+    await keyInput.fill('valid-key')
+    await openButton.click()
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
+    await modeInput.selectOption('mock')
+    await openButton.click()
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
+    await modeInput.selectOption('live')
+    await openButton.click()
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
+    await urlInput.fill('https://alternate.example.test///')
+    await openButton.click()
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: 'Close wallet' }).click()
+    await urlInput.fill('https://alternate.example.test/')
+    await openButton.click()
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Email address' }).waitFor()
+    assert.deepEqual(requests.map(({ host, path, key }) => [host, path, key]), [
+      ['api.altude.so', '/api/browser-wallet/config', 'invalid-key'],
+      ['api.altude.so', '/api/browser-wallet/config', 'valid-key'],
+      ['api.altude.so', '/api/transaction/config', 'valid-key'],
+      ['api.altude.so', '/api/browser-wallet/config', 'valid-key'],
+      ['api.altude.so', '/api/transaction/config', 'valid-key'],
+      ['alternate.example.test', '/api/browser-wallet/config', 'valid-key'],
+      ['alternate.example.test', '/api/transaction/config', 'valid-key'],
+    ])
+    assert.deepEqual(unexpected, [])
   } finally {
     await page?.close()
     await vite.close()
