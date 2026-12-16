@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AltudeGasStation } from '../src/gasstation.js'
 import { AltudeHttpClient } from '../src/client.js'
-import { address, type Instruction } from 'gill'
+import { address, getCompiledTransactionMessageDecoder, type Instruction } from 'gill'
 import {
   AuthorityType,
   createNoopSigner,
@@ -1203,40 +1203,74 @@ describe('AltudeGasStation facade', () => {
     expect(result.Signature).toBeTruthy()
   })
 
-  it('send builds and signs a token transfer without Gill program subpaths', async () => {
-    const gs = new AltudeGasStation()
-    const sendTransactionSpy = vi.spyOn(gs.client, 'sendTransaction')
-    const signer = {
-      address: 'So11111111111111111111111111111111111111112',
-      signTransactionMessage: vi.fn().mockResolvedValue(new Uint8Array(64).fill(1)),
-    }
-
-    vi.spyOn(gs, 'getRpcClient').mockResolvedValue({
-      rpc: {
-        getLatestBlockhash: () => ({
-          send: vi.fn().mockResolvedValue({
-            value: {
+  it.each(['existing', 'missing', 'unavailable'] as const)(
+    'handles an %s recipient token account before relaying',
+    async (account) => {
+      const gs = new AltudeGasStation()
+      const relay = vi.spyOn(gs.client, 'sendTransaction')
+      const signer = {
+        address: WRAPPED_SOL_MINT_ADDRESS,
+        signTransactionMessage: vi.fn<(message: Uint8Array) => Promise<Uint8Array>>()
+          .mockResolvedValue(new Uint8Array(64).fill(1)),
+      }
+      const [destinationAta] = await findAssociatedTokenPda({
+        mint: address(WRAPPED_SOL_MINT_ADDRESS),
+        owner: address(TEST_COUNTERPARTY),
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      })
+      const getAccountInfo = vi.fn(() => ({
+        send: () => account === 'unavailable'
+          ? Promise.reject(new Error('RPC unavailable'))
+          : Promise.resolve({ value: account === 'missing' ? null : { owner: TOKEN_PROGRAM_ADDRESS } }),
+      }))
+      vi.spyOn(gs, 'getRpcClient').mockResolvedValue({
+        rpc: {
+          getAccountInfo,
+          getLatestBlockhash: () => ({
+            send: () => Promise.resolve({ value: {
               blockhash: 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N',
               lastValidBlockHeight: 100n,
-            },
+            } }),
           }),
-        }),
-      },
-      rpcSubscriptions: {},
-    } as never)
+        },
+        rpcSubscriptions: {},
+      } as never)
 
-    const result = await gs.send({
-      sourceSigner: signer,
-      toAddress: 'ALTn7gyjm29WthZGgs4z6WVAK2PK5U6w4FAtPg3TPY71',
-      token: 'So11111111111111111111111111111111111111112',
-      amount: 1_000,
-    })
+      const send = gs.send({
+        sourceSigner: signer,
+        toAddress: TEST_COUNTERPARTY,
+        token: WRAPPED_SOL_MINT_ADDRESS,
+        amount: 1_000,
+      })
+      if (account === 'unavailable') {
+        await expect(send).rejects.toThrow('RPC unavailable')
+        expect(signer.signTransactionMessage).not.toHaveBeenCalled()
+        expect(relay).not.toHaveBeenCalled()
+        return
+      }
+      await send
 
-    expect(signer.signTransactionMessage).toHaveBeenCalled()
-    expect(sendTransactionSpy).toHaveBeenCalledOnce()
-    expect(sendTransactionSpy.mock.calls[0]?.[0]?.transaction.length).toBeGreaterThan(0)
-    expect(result.Signature).toBeTruthy()
-  })
+      expect(getAccountInfo.mock.calls).toEqual([[destinationAta, {
+        commitment: 'confirmed', encoding: 'base64', dataSlice: { offset: 0, length: 0 },
+      }]])
+      expect(relay).toHaveBeenCalledOnce()
+      const message = signer.signTransactionMessage.mock.calls[0]?.[0]
+      if (!message) throw new Error('Expected the signed transfer message')
+      const { staticAccounts, instructions } = getCompiledTransactionMessageDecoder().decode(message)
+      const transfer = instructions.at(-1)
+      expect(staticAccounts[transfer?.programAddressIndex ?? -1]).toBe(TOKEN_PROGRAM_ADDRESS)
+      expect(staticAccounts[transfer?.accountIndices?.[1] ?? -1]).toBe(destinationAta)
+      expect(Array.from(transfer?.data ?? [])).toEqual([3, 232, 3, 0, 0, 0, 0, 0, 0])
+      const creates = instructions.filter(ix =>
+        staticAccounts[ix.programAddressIndex] === 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL')
+      expect(creates).toHaveLength(account === 'missing' ? 1 : 0)
+      if (account === 'missing') {
+        const [create] = creates
+        expect(Array.from(create?.data ?? [])).toEqual([1])
+        expect(staticAccounts[create?.accountIndices?.[1] ?? -1]).toBe(destinationAta)
+      }
+    },
+  )
 
   it('send does not retry when relay throws blockhash not found', async () => {
     const gs = new AltudeGasStation()

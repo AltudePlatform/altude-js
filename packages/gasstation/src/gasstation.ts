@@ -380,38 +380,47 @@ export class AltudeGasStation {
 
       let signedTransaction: string
       if (options.token?.trim()) {
-        // 2) Resolve a fresh blockhash right before transaction finalisation/signing.
-        const { value: latestBlockhash } = await rpc.rpc
-          .getLatestBlockhash({ commitment: 'finalized' })
-          .send()
         const mint = options.token.trim() as unknown as Address
         const [destinationAta, sourceAta] = await Promise.all([
           getAssociatedTokenAccountAddress(mint, destinationAddress),
           getAssociatedTokenAccountAddress(mint, sourceSigner.address),
         ])
+        const { value: destinationAccount } = await rpc.rpc
+          .getAccountInfo(destinationAta, {
+            commitment: 'confirmed',
+            encoding: 'base64',
+            dataSlice: { offset: 0, length: 0 },
+          })
+          .send()
+        const instructions: Instruction[] = []
+        if (destinationAccount === null) {
+          instructions.push(getCreateAssociatedTokenIdempotentInstruction({
+            owner: destinationAddress,
+            mint,
+            ata: destinationAta,
+            payer: createNoopSigner(feePayer),
+            tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          }))
+        }
+        instructions.push(getTransferInstruction(
+          {
+            authority: sourceSigner,
+            source: sourceAta,
+            destination: destinationAta,
+            amount: options.amount,
+          },
+          { programAddress: TOKEN_PROGRAM_ADDRESS },
+        ))
+        // 2) Resolve a fresh blockhash right before transaction finalisation/signing.
+        const { value: latestBlockhash } = await rpc.rpc
+          .getLatestBlockhash({ commitment: 'finalized' })
+          .send()
         const transaction = createTransaction({
           version: 'legacy',
           feePayer,
           latestBlockhash,
           computeUnitLimit: 31_000,
-          instructions: [
-            getCreateAssociatedTokenIdempotentInstruction({
-              owner: destinationAddress,
-              mint,
-              ata: destinationAta,
-              payer: createNoopSigner(feePayer),
-              tokenProgram: TOKEN_PROGRAM_ADDRESS,
-            }),
-            getTransferInstruction(
-              {
-                authority: sourceSigner,
-                source: sourceAta,
-                destination: destinationAta,
-                amount: options.amount,
-              },
-              { programAddress: TOKEN_PROGRAM_ADDRESS },
-            ),
-          ],
+          instructions,
         })
         // 3) Partial sign with source signer(s).
         if (hasExpectedRoute(options))
