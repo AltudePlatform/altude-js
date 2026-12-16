@@ -2,9 +2,10 @@
 
 Experimental React Native login-to-wallet orchestration with system-browser
 authentication, authoritative wallet lookup, protected local signing keys,
-proof-bound wallet sessions, and sponsored transfers. This package remains
-private and outside the production release allowlist. The coordinated browser
-bridge uses the same server association, not native JWTs or native platform adapters.
+proof-bound wallet sessions, and sponsored transfers. This package is
+experimental; its release is subject to the integrated release gates below.
+The coordinated browser bridge uses the same server association, not native JWTs
+or native platform adapters.
 
 ## Install platform adapters
 
@@ -59,8 +60,7 @@ Install and link these platform adapters in the React Native application:
 pnpm add react-native-inappbrowser-reborn react-native-keychain react-native-get-random-values
 ```
 
-Link `@altude/wallet-react-native` from this workspace while it remains
-experimental and unpublished.
+Link `@altude/wallet-react-native` from this workspace until it is published.
 
 `react-native-inappbrowser-reborn` uses `ASWebAuthenticationSession` on iOS
 and Custom Tabs/system browser support on Android. `react-native-keychain`
