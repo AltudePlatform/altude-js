@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { generateMnemonic, validateMnemonic, deriveSolanaKeypair, deriveSolanaAddress } from '../src/mnemonic.js'
+import {
+  generateMnemonic,
+  validateMnemonic,
+  deriveSolanaKeypair,
+  deriveSolanaAddress,
+  deriveLegacySolanaKeypair,
+  deriveLegacySolanaAddress,
+  SLIP10_ED25519_DERIVATION_SCHEME,
+  LEGACY_BIP32_DERIVATION_SCHEME,
+} from '../src/mnemonic.js'
 import { wordlist } from '@scure/bip39/wordlists/english'
 
 describe('generateMnemonic', () => {
@@ -48,6 +57,55 @@ describe('deriveSolanaKeypair', () => {
     await expect(deriveSolanaKeypair('not a valid mnemonic phrase at all here')).rejects.toThrow(
       'Invalid BIP-39 mnemonic phrase',
     )
+  })
+
+  it('uses SLIP-0010 Ed25519 derivation by default', async () => {
+    const standard = await deriveSolanaKeypair(KNOWN_MNEMONIC)
+    const explicit = await deriveSolanaKeypair(
+      KNOWN_MNEMONIC,
+      0,
+      SLIP10_ED25519_DERIVATION_SCHEME,
+    )
+    expect(standard.privateKey).toEqual(explicit.privateKey)
+    expect(standard.publicKey).toEqual(explicit.publicKey)
+
+    expect(await deriveSolanaAddress(KNOWN_MNEMONIC)).toBe(
+      'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk',
+    )
+    expect(await deriveSolanaAddress(KNOWN_MNEMONIC, 1)).toBe(
+      'Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb',
+    )
+  })
+
+  it('preserves the legacy derivation only as an explicit recovery scheme', async () => {
+    const standard = await deriveSolanaKeypair(KNOWN_MNEMONIC)
+    const legacy = await deriveLegacySolanaKeypair(KNOWN_MNEMONIC)
+    const legacyExplicit = await deriveSolanaKeypair(
+      KNOWN_MNEMONIC,
+      0,
+      LEGACY_BIP32_DERIVATION_SCHEME,
+    )
+
+    expect(legacy.privateKey).toEqual(legacyExplicit.privateKey)
+    expect(legacy.publicKey).toEqual(legacyExplicit.publicKey)
+    expect(legacy.publicKey).not.toEqual(standard.publicKey)
+    expect(await deriveLegacySolanaAddress(KNOWN_MNEMONIC)).toBeTruthy()
+  })
+
+  it('rejects invalid account indices and unsupported schemes', async () => {
+    await expect(deriveSolanaKeypair(KNOWN_MNEMONIC, -1)).rejects.toThrow(
+      'account index',
+    )
+    await expect(deriveSolanaKeypair(KNOWN_MNEMONIC, 0x80000000)).rejects.toThrow(
+      'account index',
+    )
+    await expect(
+      deriveSolanaKeypair(
+        KNOWN_MNEMONIC,
+        0,
+        'unsupported-v1',
+      ),
+    ).rejects.toThrow('Unsupported Solana derivation scheme')
   })
 })
 

@@ -42,12 +42,17 @@ public Solana endpoints because the API key determines the cluster and JWT.
 ## Usage
 
 ```typescript
-import { generateMnemonic, mnemonicToSeed, deriveSolanaKeypair } from '@altude/core'
+import { generateMnemonic, deriveSolanaKeypair } from '@altude/core'
 
 const mnemonic = generateMnemonic()
-const seed = await mnemonicToSeed(mnemonic)
-const keypair = deriveSolanaKeypair(seed, 0)
+const keypair = await deriveSolanaKeypair(mnemonic, 0)
 ```
+
+New wallets use the `slip10-ed25519-v1` derivation scheme by default. To
+recover a wallet created by the previous `@altude/core` implementation, use
+`deriveLegacySolanaKeypair(mnemonic, index)` or pass
+`LEGACY_BIP32_DERIVATION_SCHEME` explicitly. The legacy scheme is recovery-only
+and must not be used for newly created wallets.
 
 See the [monorepo README](https://github.com/AltudePlatform/altude-js) for the full
 SDK overview.
