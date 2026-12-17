@@ -25,15 +25,40 @@ npm install @altude/vault
 - **Backup / restore** — AES-256-GCM encrypted tar archives.
 - **Signing interface** — `sign()` and `signMessage()` (Ed25519).
 
+## Passphrase and migration
+
+Wallet creation and imports require a non-empty passphrase. Use a strong,
+unique passphrase; whitespace-only values are rejected. Passphrases are never
+written to the audit log.
+
+Existing wallet files are not changed automatically. To migrate a wallet that
+was created with an empty passphrase, supply the old empty passphrase and a new
+non-empty passphrase explicitly:
+
+```typescript
+await vault.changeWalletPassphrase(walletId, '', 'your-strong-passphrase')
+```
+
+This re-encrypts the existing wallet file in place, preserving its ID, account
+addresses, and API keys. If decryption or writing fails, the operation reports
+an error; the new passphrase is never logged. Existing empty-passphrase wallets
+can still be accessed with the empty passphrase until explicitly migrated.
+
+Wallet, API-key, and policy IDs must be lowercase ASCII identifiers beginning
+and ending with a letter or digit; internal dots, underscores, and hyphens are
+allowed, but consecutive dots and Windows device names are not. Generated
+wallet and API-key UUIDs and the existing lowercase policy slugs remain valid.
+Wallet names are not filesystem identifiers and remain free-form.
+
 Wallet files created by `@altude/vault` are **byte-for-byte compatible** with those
 produced by the `ows` CLI and `@open-wallet-standard/core` Node.js bindings.
 
 ## Access model
 
-| Mode  | Credential                    | Policies enforced |
-| ----- | ----------------------------- | ----------------- |
-| Owner | Passphrase                    | No — full access  |
-| Agent | OWS API token (`ows_key_*`)   | Yes               |
+| Mode  | Credential                  | Policies enforced |
+| ----- | --------------------------- | ----------------- |
+| Owner | Passphrase                  | No — full access  |
+| Agent | OWS API token (`ows_key_*`) | Yes               |
 
 ## Usage
 

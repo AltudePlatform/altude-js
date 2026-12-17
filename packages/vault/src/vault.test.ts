@@ -6,26 +6,30 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { tmpdir } from 'node:os'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AltudeVault } from '../src/vault.js'
+import { encryptWithPassphrase } from '../src/crypto/index.js'
 import type { OWSPolicy } from '@altude/core'
 
 let vaultPath: string
+let outsidePath: string | undefined
 let vault: AltudeVault
 
 beforeEach(async () => {
   vaultPath = await mkdtemp(join(tmpdir(), 'altude-vault-test-'))
+  outsidePath = undefined
   vault = new AltudeVault(vaultPath)
 })
 
 afterEach(async () => {
   await rm(vaultPath, { recursive: true, force: true })
+  if (outsidePath) await rm(outsidePath, { recursive: true, force: true })
 })
 
 describe('wallet lifecycle', () => {
   it('creates and lists a wallet', async () => {
-    const wallet = await vault.createWallet({ name: 'test-wallet' })
+    const wallet = await vault.createWallet({ name: 'test-wallet', passphrase: 'test-passphrase' })
     expect(wallet.name).toBe('test-wallet')
     expect(wallet.accounts).toHaveLength(1)
     expect(wallet.accounts[0]?.chainId).toContain('solana')
@@ -36,13 +40,23 @@ describe('wallet lifecycle', () => {
   })
 
   it('looks up a wallet by name', async () => {
-    const created = await vault.createWallet({ name: 'lookup-test' })
+    const created = await vault.createWallet({ name: 'lookup-test', passphrase: 'test-passphrase' })
     const found = await vault.getWallet('lookup-test')
     expect(found.id).toBe(created.id)
   })
 
+  it('keeps wallet names separate from filesystem identifiers', async () => {
+    const created = await vault.createWallet({
+      name: '../friendly wallet',
+      passphrase: 'test-passphrase',
+    })
+    expect((await vault.getWallet('../friendly wallet')).id).toBe(created.id)
+    await expect(vault.getWallet('../../outside')).rejects.toThrow()
+    await expect(vault.deleteWallet('../../outside')).rejects.toThrow()
+  })
+
   it('renames a wallet', async () => {
-    await vault.createWallet({ name: 'old-name' })
+    await vault.createWallet({ name: 'old-name', passphrase: 'test-passphrase' })
     const renamed = await vault.renameWallet('old-name', 'new-name')
     expect(renamed.name).toBe('new-name')
     const found = await vault.getWallet('new-name')
@@ -50,7 +64,7 @@ describe('wallet lifecycle', () => {
   })
 
   it('deletes a wallet', async () => {
-    await vault.createWallet({ name: 'to-delete' })
+    await vault.createWallet({ name: 'to-delete', passphrase: 'test-passphrase' })
     await vault.deleteWallet('to-delete')
     const all = await vault.listWallets()
     expect(all).toHaveLength(0)
@@ -71,6 +85,114 @@ describe('wallet lifecycle', () => {
   it('fails to export with wrong passphrase', async () => {
     await vault.createWallet({ name: 'locked', passphrase: 'correct' })
     await expect(vault.exportWallet('locked', 'wrong')).rejects.toThrow()
+  })
+
+  it('requires non-empty passphrases for wallet creation and imports', async () => {
+    await expect(
+      Reflect.apply(vault.createWallet.bind(vault), vault, [{ name: 'omitted-passphrase' }]),
+    ).rejects.toThrow('non-empty passphrase')
+    await expect(
+      vault.createWallet({ name: 'blank-passphrase', passphrase: '  ' }),
+    ).rejects.toThrow('non-empty passphrase')
+    await expect(vault.importWalletMnemonic('blank-mnemonic', 'not-used', '')).rejects.toThrow(
+      'non-empty passphrase',
+    )
+    await expect(
+      vault.importWalletPrivateKey('blank-private-key', new Uint8Array(32), ''),
+    ).rejects.toThrow('non-empty passphrase')
+    await expect(
+      vault.importSolanaKeypairJson('blank-keypair', join(vaultPath, 'missing.json'), ''),
+    ).rejects.toThrow('non-empty passphrase')
+    expect(await vault.listWallets()).toHaveLength(0)
+  })
+
+  it('migrates a legacy empty-passphrase wallet in place', async () => {
+    const wallet = await vault.createWallet({ name: 'legacy-wallet', passphrase: 'initial' })
+    const mnemonic = await vault.exportWallet(wallet.id, 'initial')
+    const path = vault.storage.walletPath(wallet.id)
+    const legacy = JSON.parse((await vault.storage.read(path)) ?? '') as {
+      crypto: Awaited<ReturnType<typeof encryptWithPassphrase>>
+      [key: string]: unknown
+    }
+    legacy.crypto = await encryptWithPassphrase(new TextEncoder().encode(mnemonic), '')
+    await vault.storage.write(path, JSON.stringify(legacy))
+
+    await expect(
+      vault.createApiKey({
+        name: 'existing-agent',
+        walletId: wallet.id,
+        passphrase: '',
+      }),
+    ).rejects.toThrow('non-empty passphrase')
+
+    const migrated = await vault.changeWalletPassphrase(wallet.id, '', 'new-strong-passphrase')
+    expect(migrated.id).toBe(wallet.id)
+    expect(migrated.accounts[0]?.address).toBe(wallet.accounts[0]?.address)
+    await expect(vault.exportWallet(wallet.id, '')).rejects.toThrow()
+    expect(await vault.exportWallet(wallet.id, 'new-strong-passphrase')).toBe(mnemonic)
+  })
+
+  it('rejects blank API-key passphrases and unsafe identifiers', async () => {
+    const wallet = await vault.createWallet({ name: 'path-check', passphrase: 'test-passphrase' })
+    await expect(
+      vault.createApiKey({ name: 'blank', walletId: wallet.id, passphrase: '' }),
+    ).rejects.toThrow('non-empty passphrase')
+    expect(() => vault.storage.walletPath('../outside')).toThrow()
+    expect(() => vault.storage.keyPath('..\\outside')).toThrow()
+    expect(() => vault.storage.policyPath('/tmp/outside')).toThrow()
+    expect(() => vault.storage.walletPath('C:\\outside')).toThrow()
+    expect(() => vault.storage.keyPath('C:relative')).toThrow()
+    expect(() => vault.storage.policyPath('bad\u0000id')).toThrow()
+    expect(() => vault.storage.walletPath('has..dots')).toThrow()
+    expect(() => vault.storage.walletPath('con')).toThrow()
+    await expect(vault.revokeApiKey('../outside')).rejects.toThrow()
+    await expect(vault.loadPolicy('../outside')).rejects.toThrow()
+    await expect(
+      vault.savePolicy({
+        id: '../outside',
+        name: 'invalid',
+        version: 1,
+        created_at: new Date().toISOString(),
+        rules: [],
+        executable: null,
+        config: null,
+        action: 'deny',
+      }),
+    ).rejects.toThrow()
+  })
+
+  it('rejects a wallet directory symlink before filesystem operations', async () => {
+    outsidePath = await mkdtemp(join(tmpdir(), 'altude-vault-outside-'))
+    await symlink(
+      outsidePath,
+      vault.storage.walletsDir(),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+
+    const walletFile = vault.storage.walletPath('safe-id')
+    await expect(vault.storage.read(walletFile)).rejects.toThrow('Symbolic links')
+    await expect(vault.storage.write(walletFile, 'unexpected')).rejects.toThrow('Symbolic links')
+    await expect(vault.storage.delete(walletFile)).rejects.toThrow('Symbolic links')
+    expect(await readdir(outsidePath)).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects a symlinked wallet file', async () => {
+    outsidePath = await mkdtemp(join(tmpdir(), 'altude-vault-outside-'))
+    await mkdir(vault.storage.walletsDir(), { recursive: true })
+    const outsideFile = join(outsidePath, 'wallet.json')
+    await writeFile(outsideFile, 'external')
+    await symlink(outsideFile, vault.storage.walletPath('linked-wallet'), 'file')
+
+    await expect(vault.storage.read(vault.storage.walletPath('linked-wallet'))).rejects.toThrow(
+      'Symbolic links',
+    )
+    await expect(
+      vault.storage.write(vault.storage.walletPath('linked-wallet'), 'changed'),
+    ).rejects.toThrow('Symbolic links')
+    await expect(vault.storage.delete(vault.storage.walletPath('linked-wallet'))).rejects.toThrow(
+      'Symbolic links',
+    )
+    expect(await readFile(outsideFile, 'utf8')).toBe('external')
   })
 })
 
@@ -93,6 +215,20 @@ describe('API key management', () => {
     await vault.revokeApiKey(keyInfo.id)
     const remaining = await vault.listApiKeys()
     expect(remaining).toHaveLength(0)
+  })
+
+  it('keeps existing API tokens usable after wallet passphrase migration', async () => {
+    const passphrase = 'vault-pass'
+    const wallet = await vault.createWallet({ name: 'migrated-agent', passphrase })
+    const { token } = await vault.createApiKey({
+      name: 'agent-key',
+      walletId: wallet.id,
+      passphrase,
+    })
+
+    await vault.changeWalletPassphrase(wallet.id, passphrase, 'new-vault-pass')
+    const result = await vault.signMessage(wallet.id, 'still-authorized', token)
+    expect(result.signature).toMatch(/^[0-9a-f]{128}$/)
   })
 })
 
