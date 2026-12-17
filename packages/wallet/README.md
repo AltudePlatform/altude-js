@@ -62,12 +62,11 @@ to visible when available. They do not disable headless APIs, unlock controls,
 or transaction confirmations. Hiding passkey protection and lock removes those
 protections from the managed UI; applications should provide an alternative.
 
-New browser wallet keys require an explicit custody choice. The SDK's browser
-wallet paths use passkey custody: a wallet key is wrapped with WebAuthn PRF
-material and no raw secret remains in the stored record. Existing legacy
-device-local records remain visible through `WalletState.protection =
-'device-local'`; applications should offer `protectWithPasskey()` to migrate
-them to platform-backed custody.
+Wallet protection depends on the creation flow: new keys created by embedded
+sign-in use device-local protection, while `createLocalWallet()` creates a
+passkey-protected local-only wallet. `WalletState.protection` reports the
+current mode. Applications can offer `protectWithPasskey()` to migrate an
+unlocked device-local wallet.
 
 ### Browser broker deployment and protocol
 
@@ -295,15 +294,30 @@ ceremony; local key protection is not remote authentication.
 
 Wallet keys are generated in the browser and stored in IndexedDB under the
 identity key. The SDK exposes the public address and transaction operations,
-never a private-key getter. New email/social-only wallets use passkey custody.
-Existing legacy device-local records are explicitly detectable and can be
-migrated with `protectWithPasskey()`, which wraps the local key using a
-WebAuthn PRF-derived AES-GCM key; `unlockWithPasskey()` reverses that operation.
-The passkey PRF unlocks local storage only and never creates an API session.
-Passkey API authentication must still return an access token from a
-server-validated ceremony. A passkey and its relying-party origin must be
-available to recover the protected key; clearing browser storage without a
-backup can permanently lose access.
+never a private-key getter. `custody` describes whether a wallet is embedded,
+local-only, or external; `protection` describes how an embedded wallet's key is
+stored:
+
+| Protection | Stored key material | Unlock behavior |
+| --- | --- | --- |
+| `device-local` | The raw signing key in this browser's IndexedDB. Same-origin JavaScript can access it. | Embedded sign-in unlocks it locally. |
+| `passkey` | AES-GCM-encrypted signing key and WebAuthn PRF metadata; the raw key is not retained in the stored record. | Requires the passkey that protected it and a PRF-capable authenticator. |
+
+New keys created by embedded sign-in use device-local protection. Local-only
+wallets created with `createLocalWallet()` are passkey-protected. Existing
+device-local records, including legacy records, are reported as
+`WalletState.protection === 'device-local'`; they remain device-local until the
+application calls `protectWithPasskey()` while the wallet is unlocked. This
+migration wraps the key with a WebAuthn PRF-derived AES-GCM key.
+`unlockWithPasskey()` unlocks a passkey-protected key. The passkey PRF protects
+local storage only; it does not authenticate an API session. Passkey API
+authentication still requires a separate server-validated ceremony.
+
+`@altude/wallet` does not accept a wallet passphrase or provide mnemonic
+import/export, encrypted backup, or cross-device recovery. A passkey and its
+relying-party origin must remain available to unlock a protected key. Clearing
+browser storage without a separate supported backup can permanently lose
+access.
 
 For **local-only access without API authentication**, enable the passkey method
 in the managed UI, or use the headless lifecycle:
