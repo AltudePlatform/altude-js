@@ -62,6 +62,13 @@ to visible when available. They do not disable headless APIs, unlock controls,
 or transaction confirmations. Hiding passkey protection and lock removes those
 protections from the managed UI; applications should provide an alternative.
 
+New browser wallet keys require an explicit custody choice. The SDK's browser
+wallet paths use passkey custody: a wallet key is wrapped with WebAuthn PRF
+material and no raw secret remains in the stored record. Existing legacy
+device-local records remain visible through `WalletState.protection =
+'device-local'`; applications should offer `protectWithPasskey()` to migrate
+them to platform-backed custody.
+
 ### Browser broker deployment and protocol
 
 The browser broker API must be deployed before using this adapter. Each app's
@@ -288,8 +295,9 @@ ceremony; local key protection is not remote authentication.
 
 Wallet keys are generated in the browser and stored in IndexedDB under the
 identity key. The SDK exposes the public address and transaction operations,
-never a private-key getter. Email/social-only wallets are device-local until
-protected with a passkey. `protectWithPasskey()` wraps the local key using a
+never a private-key getter. New email/social-only wallets use passkey custody.
+Existing legacy device-local records are explicitly detectable and can be
+migrated with `protectWithPasskey()`, which wraps the local key using a
 WebAuthn PRF-derived AES-GCM key; `unlockWithPasskey()` reverses that operation.
 The passkey PRF unlocks local storage only and never creates an API session.
 Passkey API authentication must still return an access token from a

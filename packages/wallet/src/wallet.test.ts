@@ -93,6 +93,18 @@ class TestSessionTokens implements SessionTokenStore {
   }
 }
 
+const testPasskeys: PasskeyAdapter = {
+  register() {
+    return Promise.resolve({
+      credentialId: new Uint8Array([4, 5, 6]),
+      kek: new Uint8Array(32).fill(7),
+    })
+  },
+  deriveKey() {
+    return Promise.resolve(new Uint8Array(32).fill(7))
+  },
+}
+
 describe('AltudeWallet', () => {
   let store: TestWalletStore
   let sessionTokens: TestSessionTokens
@@ -106,6 +118,10 @@ describe('AltudeWallet', () => {
   }
 
   beforeEach(() => {
+    vi.stubGlobal('location', {
+      hostname: 'consumer.example.test',
+      origin: 'https://consumer.example.test',
+    })
     store = new TestWalletStore()
     sessionTokens = new TestSessionTokens()
     fetchMock = vi.fn()
@@ -139,6 +155,7 @@ describe('AltudeWallet', () => {
       auth: {},
       externalWallets,
       ...(passkeys ? { passkeys } : {}),
+      ...(passkeys ? {} : { passkeys: testPasskeys }),
       store,
       sessionTokenStore: sessionTokens,
       fetch: fetchMock as typeof fetch,

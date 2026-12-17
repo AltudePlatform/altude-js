@@ -32,6 +32,33 @@ describe('WalletVault', () => {
     vi.restoreAllMocks()
   })
 
+  it('requires explicit custody before creating a wallet key', async () => {
+    const store = new IndexedDbWalletStore(indexedDB)
+    const vault = new WalletVault({ store, requireExplicitCustody: true })
+
+    await expect(vault.getOrCreateAddress('issuer|explicit-custody')).rejects.toMatchObject({
+      code: 'CONFIGURATION',
+    })
+    expect(await store.get('issuer|explicit-custody')).toBeUndefined()
+  })
+
+  it('creates passkey-protected keys without retaining a raw secret record', async () => {
+    vi.stubGlobal('location', { hostname: 'localhost' })
+    const store = new IndexedDbWalletStore(indexedDB)
+    const vault = new WalletVault({
+      store,
+      passkeys: testPasskey,
+      requireExplicitCustody: true,
+    })
+
+    await vault.getOrCreateAddress('issuer|explicit-passkey', 'passkey')
+    const record = await store.get('issuer|explicit-passkey')
+
+    expect(record?.protection).toBe('passkey')
+    expect(record?.secret).toBeUndefined()
+    expect(record?.ciphertext).toBeDefined()
+  })
+
   it('selects a matching legacy address and rejects ambiguous IndexedDB records', async () => {
     const vault = new WalletVault({ store: new IndexedDbWalletStore(indexedDB) })
     const first = await vault.getOrCreateAddress('legacy:indexeddb:first')

@@ -130,6 +130,7 @@ export class AltudeWallet {
     this.#vault = new WalletVault({
       ...(config.store ? { store: config.store } : {}),
       passkeys: this.#passkeys,
+      requireExplicitCustody: true,
       ...(config.indexedDB ? { indexedDB: config.indexedDB } : {}),
       ...(config.crypto ? { crypto: config.crypto } : {}),
     })
@@ -246,9 +247,7 @@ export class AltudeWallet {
     const identityKey = `altude:local:v1:${this.#newId()}`
     let completed = false
     try {
-      const address = await this.#vault.getOrCreateAddress(identityKey)
-      if (!this.#isCurrentLifecycle(generation)) return this.state
-      await this.#vault.protectWithPasskey(identityKey)
+      const address = await this.#vault.getOrCreateAddress(identityKey, 'passkey')
       if (!this.#isCurrentLifecycle(generation)) return this.state
       this.#replaceActive({
         mode: 'embedded',
@@ -492,7 +491,7 @@ export class AltudeWallet {
     let address: string
     this.#emit({ type: 'setup:progress', stage: 'securing-device' })
     try {
-      address = await this.#vault.getOrCreateAddress(identity.identityKey)
+      address = await this.#vault.getOrCreateAddress(identity.identityKey, 'device-local')
     } catch (error) {
       if (!this.#isCurrentLifecycle(generation)) return this.state
       throw error

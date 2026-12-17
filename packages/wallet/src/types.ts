@@ -197,6 +197,7 @@ export interface WalletVaultOptions {
   passkeys?: PasskeyAdapter
   indexedDB?: IDBFactory
   crypto?: Crypto
+  requireExplicitCustody?: boolean
 }
 
 export interface PasskeyAdapter {

@@ -66,6 +66,7 @@ export class WalletVault {
   readonly #store: WalletStore
   readonly #passkeys: PasskeyAdapter
   readonly #crypto: Crypto
+  readonly #requireExplicitCustody: boolean
   readonly #unlocked = new Map<string, Uint8Array>()
   readonly #identityEpochs = new Map<string, number>()
   #globalEpoch = 0
@@ -75,15 +76,36 @@ export class WalletVault {
     this.#crypto = options.crypto ?? globalThis.crypto
     this.#store = options.store ?? new IndexedDbWalletStore(options.indexedDB)
     this.#passkeys = options.passkeys ?? new BrowserPasskeyAdapter()
+    this.#requireExplicitCustody = options.requireExplicitCustody ?? false
   }
 
-  async getOrCreateAddress(identityKey: string): Promise<string> {
+  async getOrCreateAddress(
+    identityKey: string,
+    custody?: WalletProtection,
+  ): Promise<string> {
     this.#assertIdentityKey(identityKey)
     const operation = this.#operation(identityKey)
     await this.#writeQueue
     const existing = await this.#store.get(identityKey)
     this.#assertCurrent(identityKey, operation)
-    if (existing) return existing.publicKey
+    if (existing) {
+      if (custody === 'device-local' && existing.protection === 'passkey') {
+        throw new AltudeWalletError(
+          'CONFIGURATION',
+          'This wallet is passkey-protected and cannot be downgraded to device-local custody.',
+        )
+      }
+      if (custody === 'passkey' && existing.protection === 'device-local') {
+        await this.protectWithPasskey(identityKey)
+      }
+      return existing.publicKey
+    }
+    if (this.#requireExplicitCustody && !custody) {
+      throw new AltudeWalletError(
+        'CONFIGURATION',
+        'Explicit wallet custody is required. Choose device-local or passkey protection before creating a wallet key.',
+      )
+    }
     const secret = randomBytes(this.#crypto, 32)
     const publicKey = encodeBase58(ed25519.getPublicKey(secret))
     try {
@@ -100,8 +122,23 @@ export class WalletVault {
         // Persist creation even after cancellation: another tab may already have adopted it.
       )
       this.#assertCurrent(identityKey, operation)
-      if (created) this.#unlocked.set(identityKey, secret)
-      else secret.fill(0)
+      if (created) {
+        this.#unlocked.set(identityKey, secret)
+        if (custody === 'passkey') {
+          try {
+            await this.protectWithPasskey(identityKey)
+          } catch (error) {
+            this.#unlocked.delete(identityKey)
+            await this.#store.delete(identityKey)
+            throw error
+          }
+        }
+      } else {
+        secret.fill(0)
+        if (custody === 'passkey' && record.protection === 'device-local') {
+          await this.protectWithPasskey(identityKey)
+        }
+      }
       return record.publicKey
     } catch (error) {
       secret.fill(0)
@@ -393,7 +430,7 @@ export class WalletVault {
       }
       return record.publicKey
     }
-    return record?.publicKey ?? this.getOrCreateAddress(identityKey)
+    return record?.publicKey ?? this.getOrCreateAddress(identityKey, 'device-local')
   }
 
   isUnlocked(identityKey: string): boolean {
