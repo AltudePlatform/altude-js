@@ -18,6 +18,10 @@
         </select>
         <p id="mode-description">Mock mode: simulated only. OTP: 246810. No live requests.</p>
         <div id="live-settings" hidden>
+          <p>
+            Legacy live mode supports operator-enrolled origins only. This example does not send a
+            canonical App ID and cannot exercise dashboard-onboarded merchant app-scoped bootstrap.
+          </p>
           <label for="api-url">API URL</label>
           <input id="api-url" name="apiUrl" type="url" value="https://api.altude.so" required />
           <label for="api-key">API key</label>

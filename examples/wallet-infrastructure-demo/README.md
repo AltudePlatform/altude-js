@@ -1,5 +1,8 @@
 # Wallet SDK browser example
 
+**Live mode is legacy/operator-enrolled-origin only.** It does not send a canonical App ID and
+cannot exercise dashboard-onboarded merchant app-scoped bootstrap.
+
 Run `pnpm --filter wallet-infrastructure-demo dev` from the repository root,
 open the URL printed by Vite, and choose **Mock** or **Live**. Mock is offline
 and uses the simulated OTP `246810`. For live mode, enter a **client-safe API
