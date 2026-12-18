@@ -13,6 +13,17 @@ import {
 import { wordlist } from '@scure/bip39/wordlists/english'
 import { deriveSlip10Ed25519 } from './slip10.js'
 
+// Public cross-SDK mnemonic-helper fixture; never use for a real wallet.
+// Android's pinned helper source uses the same empty-passphrase seed and
+// hardened path; this test executes only the JavaScript implementation. See
+// the README for the separate Android helper JVM validation and its limits:
+// https://github.com/AltudePlatform/AndroidSDK/blob/e153ccd3d0d090d0a51a9242b7ee0416979c2d2b/core/src/main/java/com/altude/core/helper/Mnemonic.kt
+const CROSS_SDK_MNEMONIC_FIXTURE = {
+  mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+  index: 0,
+  address: 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk',
+} as const
+
 function base58(bytes: Uint8Array): string {
   const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
   let value = BigInt(`0x${Buffer.from(bytes).toString('hex')}`)
@@ -85,8 +96,14 @@ describe('generateMnemonic', () => {
 
 describe('deriveSolanaKeypair', () => {
   // Known test vector: mnemonic → Solana address
-  const KNOWN_MNEMONIC =
-    'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+  const KNOWN_MNEMONIC = CROSS_SDK_MNEMONIC_FIXTURE.mnemonic
+
+  it('matches the public cross-SDK mnemonic-helper fixture at index 0', async () => {
+    const { mnemonic, index, address } = CROSS_SDK_MNEMONIC_FIXTURE
+    expect(referenceSolanaAddress(mnemonic, index)).toBe(address)
+    expect(await deriveSolanaAddress(mnemonic, index)).toBe(address)
+    expect(base58((await deriveSolanaKeypair(mnemonic, index)).publicKey)).toBe(address)
+  })
 
   it('derives a 32-byte private key and 32-byte public key', async () => {
     const { privateKey, publicKey } = await deriveSolanaKeypair(KNOWN_MNEMONIC)
@@ -123,10 +140,8 @@ describe('deriveSolanaKeypair', () => {
     expect(standard.privateKey).toEqual(explicit.privateKey)
     expect(standard.publicKey).toEqual(explicit.publicKey)
 
-    // Independently calculated by referenceSolanaAddress for m/44'/501'/0'/0'
-    // and m/44'/501'/1'/0', respectively.
+    // Independently calculated by referenceSolanaAddress for m/44'/501'/1'/0'.
     for (const [index, address] of [
-      [0, 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk'],
       [1, 'Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb'],
     ] as const) {
       expect(referenceSolanaAddress(KNOWN_MNEMONIC, index)).toBe(address)

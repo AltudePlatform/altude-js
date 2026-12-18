@@ -107,6 +107,56 @@ derives with an empty BIP-39 passphrase. It cannot recover a wallet requiring a
 non-empty BIP-39 passphrase. A wallet encryption/unlock passphrase is a separate
 concern and is not a BIP-39 mnemonic passphrase.
 
+### Android mnemonic helper compatibility
+
+The [Android mnemonic helper at `e153ccd`](https://github.com/AltudePlatform/AndroidSDK/blob/e153ccd3d0d090d0a51a9242b7ee0416979c2d2b/core/src/main/java/com/altude/core/helper/Mnemonic.kt)
+uses BIP-39 and SLIP-0010 Ed25519 at the fixed hardened path
+`m/44'/501'/0'/0'`. A valid English 12- or 24-word BIP-39 mnemonic can
+derive the same index-0 key in both helpers when the BIP-39 passphrase is
+empty. Matching non-empty passphrases are required in general, but this Core
+API has no passphrase parameter, so it cannot recover Android helper wallets
+created with a non-empty BIP-39 passphrase. The Android helper has no account
+index parameter; JS indices other than 0 and the legacy JS scheme are not
+covered by this compatibility case.
+
+Public mnemonic-helper fixture (never use it for a real wallet):
+
+| Input or output | Value |
+| --- | --- |
+| Mnemonic | `abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about` |
+| BIP-39 passphrase | empty |
+| Account index | `0` |
+| Path | `m/44'/501'/0'/0'` |
+| Solana address | `HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk` |
+
+The Core test checks this address against the SDK and an independent Node.js
+PBKDF2/SLIP-0010 reference. The pinned Android helper source also produced
+this address in a JVM run using a BouncyCastle Ed25519 adapter in place of
+Metaplex; that is not an Android runtime or Metaplex integration test. The
+same public fixture can be checked in the Android SDK's instrumented tests:
+
+```kotlin
+import com.altude.core.helper.Mnemonic
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+@Test
+fun publicCrossSdkMnemonicFixture() = runBlocking {
+    val mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    val address = Mnemonic(mnemonic, "").getKeyPair().publicKey.toBase58()
+    assertEquals("HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk", address)
+}
+```
+
+The experimental [Android Vault at `9e4c3b5`](https://github.com/AltudePlatform/AndroidSDK/blob/9e4c3b5f0411289a7f0d56a2215e9d9476a16d60/vault/src/main/java/com/altude/vault/manager/VaultManager.kt)
+is a different custody and recovery scheme: it derives a key from a randomly
+generated root seed using HKDF, app ID, and wallet index. Recovery requires
+the original root material and correct app ID, index, derivation/version
+details, and any relevant backup passphrase; the pinned Vault derivation
+itself does not take a BIP-39 passphrase. The mnemonic-helper fixture does not
+cover Vault or establish Vault portability between SDKs.
+
 **Release gate:** do not release the major version until the responsible
 maintainers have approved a rollout and migration decision covering existing
 backups, importers, user communication, and address verification. The major
