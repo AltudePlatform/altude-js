@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, "copilot/**"]
+    branches: [main, "copilot/**", "incubator/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "incubator/**"]
 
 permissions:
   contents: read
@@ -68,6 +68,35 @@ jobs:
         env:
           ALTUDE_API_KEY_DEVNET: ${{ secrets.ALTUDE_API_KEY_DEVNET }}
           ALTUDE_SCRYPT_N: '16384'
+
+  vault-filesystem:
+    name: Vault Filesystem (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build core dependency
+        run: pnpm --filter @altude/core build
+
+      - name: Typecheck vault
+        run: pnpm --filter @altude/vault typecheck
+
+      - name: Test vault
+        run: pnpm --filter @altude/vault test
 
   lint:
     name: Lint

@@ -15,7 +15,8 @@
  *   ~/.ows/policies/*.json -rw-r--r-- (644)
  */
 
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { constants as fsConstants } from 'node:fs'
 import { vaultStorageError } from '@altude/core'
 
 export interface VaultStorage {
@@ -68,6 +69,25 @@ export class NodeVaultStorage implements VaultStorage {
     }
   }
 
+  /** Read an explicit external file, e.g. a user-selected keypair import. */
+  async readExternalFile(filePath: string): Promise<string | null> {
+    const fsp = await this.#fsp()
+    const resolvedPath = resolve(filePath)
+    try {
+      const stat = await fsp.lstat(resolvedPath)
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw vaultStorageError('External import must be a regular, non-symlinked file')
+      }
+      if (typeof stat.nlink === 'number' && stat.nlink !== 1) {
+        throw vaultStorageError('External import file must have a single link')
+      }
+      return await fsp.readFile(resolvedPath, 'utf-8')
+    } catch (err: unknown) {
+      if (isNodeError(err) && err.code === 'ENOENT') return null
+      throw err
+    }
+  }
+
   async write(filePath: string, data: string): Promise<void> {
     const fsp = await this.#fsp()
     filePath = await this.#assertSafePath(filePath)
@@ -82,6 +102,66 @@ export class NodeVaultStorage implements VaultStorage {
     // Enforce directory permissions
     const dirMode = this.#dirModeFor(dir)
     await fsp.chmod(dir, dirMode)
+  }
+
+  async writeAtomic(
+    filePath: string,
+    data: string,
+    expectedContent?: string,
+  ): Promise<void> {
+    const fsp = await this.#fsp()
+    filePath = await this.#assertSafePath(filePath)
+    const dir = dirname(filePath)
+    await fsp.mkdir(dir, { recursive: true })
+    filePath = await this.#assertSafePath(filePath)
+
+    if (expectedContent !== undefined) {
+      let current: string
+      try {
+        current = await fsp.readFile(filePath, 'utf-8')
+      } catch (err: unknown) {
+        if (isNodeError(err) && err.code === 'ENOENT') {
+          throw vaultStorageError('Vault file changed during the operation')
+        }
+        throw err
+      }
+      if (current !== expectedContent) {
+        throw vaultStorageError('Vault file changed during the operation')
+      }
+    } else {
+      try {
+        await fsp.lstat(filePath)
+        throw vaultStorageError('Vault file already exists')
+      } catch (err: unknown) {
+        if (isNodeError(err) && err.code !== 'ENOENT') throw err
+      }
+    }
+
+    const mode = this.#modeFor(filePath)
+    const tempSuffix = globalThis.crypto.randomUUID()
+    const tempPath = join(dir, `.${basename(filePath)}.${String(process.pid)}.${tempSuffix}.tmp`)
+    let handle
+    try {
+      handle = await fsp.open(tempPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, mode)
+      await handle.writeFile(data, 'utf-8')
+      await handle.sync()
+      await handle.close()
+      handle = undefined
+      await fsp.chmod(tempPath, mode)
+
+      if (expectedContent !== undefined) {
+        const current = await fsp.readFile(filePath, 'utf-8')
+        if (current !== expectedContent) {
+          throw vaultStorageError('Vault file changed during the operation')
+        }
+      }
+
+      await fsp.rename(tempPath, filePath)
+      await fsp.chmod(dir, this.#dirModeFor(dir))
+    } finally {
+      if (handle) await handle.close().catch(() => undefined)
+      await fsp.unlink(tempPath).catch(() => undefined)
+    }
   }
 
   async delete(filePath: string): Promise<void> {
@@ -160,7 +240,9 @@ export class NodeVaultStorage implements VaultStorage {
     const subdir = ['wallets', 'keys', 'policies', 'logs'].find((name) =>
       isPathWithin(resolve(vaultRoot, name), resolvedPath),
     )
-    if (!subdir) return resolvedPath
+    if (!subdir) {
+      throw vaultStorageError('Managed vault operation is outside the vault storage directories')
+    }
 
     const intendedDir = resolve(vaultRoot, subdir)
     const childPath = relative(intendedDir, resolvedPath)
@@ -174,6 +256,13 @@ export class NodeVaultStorage implements VaultStorage {
     }
 
     const fsp = await this.#fsp()
+    const vaultRootStat = await fsp.lstat(vaultRoot).catch((err: unknown) => {
+      if (isNodeError(err) && err.code === 'ENOENT') return null
+      throw err
+    })
+    if (vaultRootStat && (vaultRootStat.isSymbolicLink() || !vaultRootStat.isDirectory())) {
+      throw vaultStorageError('Symbolic links and non-directories are not allowed for vault storage')
+    }
     let dirStat
     try {
       dirStat = await fsp.lstat(intendedDir)
@@ -199,8 +288,15 @@ export class NodeVaultStorage implements VaultStorage {
         throw vaultStorageError('Vault storage path resolves outside its intended directory')
       }
       try {
-        if ((await fsp.lstat(resolvedPath)).isSymbolicLink()) {
+        const targetStat = await fsp.lstat(resolvedPath)
+        if (targetStat.isSymbolicLink()) {
           throw vaultStorageError('Symbolic links are not allowed in vault storage')
+        }
+        if (!targetStat.isFile()) {
+          throw vaultStorageError('Vault managed files must be regular files')
+        }
+        if (typeof targetStat.nlink === 'number' && targetStat.nlink !== 1) {
+          throw vaultStorageError('Vault managed files must have a single link')
         }
       } catch (err: unknown) {
         if (isNodeError(err) && err.code === 'ENOENT') return resolvedPath
@@ -232,12 +328,16 @@ export class NodeVaultStorage implements VaultStorage {
     return this.#identifierPath('policies', id)
   }
 
+  policiesDir(): string {
+    return this.#join(this.vaultPath, 'policies')
+  }
+
   auditLogPath(): string {
     return this.#join(this.vaultPath, 'logs', 'audit.jsonl')
   }
 
   #identifierPath(directory: string, id: string): string {
-    if (!isVaultIdentifier(id)) {
+    if (!isVaultIdentifier(id) && !isSafeLegacyVaultIdentifier(id)) {
       throw vaultStorageError(`Invalid ${directory} identifier`)
     }
     return this.#join(this.vaultPath, directory, `${id}.json`)
@@ -251,6 +351,20 @@ export function isVaultIdentifier(id: unknown): id is string {
   return (
     typeof id === 'string' &&
     VAULT_ID_PATTERN.test(id) &&
+    !id.includes('..') &&
+    !WINDOWS_RESERVED_NAME.test(id)
+  )
+}
+
+export function isSafeLegacyVaultIdentifier(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    id.length > 0 &&
+    id.length <= 128 &&
+    !/[:/\\]/.test(id) &&
+    !id.includes('\u0000') &&
+    id !== '.' &&
+    id !== '..' &&
     !id.includes('..') &&
     !WINDOWS_RESERVED_NAME.test(id)
   )

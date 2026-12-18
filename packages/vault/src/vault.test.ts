@@ -161,6 +161,52 @@ describe('wallet lifecycle', () => {
     ).rejects.toThrow()
   })
 
+  it('rejects passphrases that collide with the API-token namespace', async () => {
+    await expect(
+      vault.createWallet({ name: 'token-prefix', passphrase: 'ows_key_owner-secret' }),
+    ).rejects.toThrow('API-token')
+  })
+
+  it('detects legacy empty-passphrase wallets and supports an owner credential explicitly', async () => {
+    const wallet = await vault.createWallet({ name: 'legacy-detect', passphrase: 'initial' })
+    const mnemonic = await vault.exportWallet(wallet.id, 'initial')
+    const path = vault.storage.walletPath(wallet.id)
+    const legacy = JSON.parse((await vault.storage.read(path)) ?? '') as {
+      crypto: Awaited<ReturnType<typeof encryptWithPassphrase>>
+      [key: string]: unknown
+    }
+    legacy.crypto = await encryptWithPassphrase(new TextEncoder().encode(mnemonic), '')
+    await vault.storage.write(path, JSON.stringify(legacy))
+
+    expect((await vault.detectLegacyEmptyPassphraseWallets()).map((entry) => entry.id)).toContain(
+      wallet.id,
+    )
+  })
+
+  it('detects competing wallet updates before atomic replacement', async () => {
+    const wallet = await vault.createWallet({ name: 'atomic-wallet', passphrase: 'test-passphrase' })
+    const path = vault.storage.walletPath(wallet.id)
+    const original = await vault.storage.read(path)
+    expect(original).not.toBeNull()
+
+    await vault.storage.write(path, '{"changed":"by-a-competitor"}')
+    await expect(
+      vault.storage.writeAtomic(path, '{"replacement":"safe"}', original ?? ''),
+    ).rejects.toThrow('changed')
+    expect(await vault.storage.read(path)).toBe('{"changed":"by-a-competitor"}')
+  })
+
+  it('keeps legacy uppercase wallet identifiers readable and inventories them', async () => {
+    const wallet = await vault.createWallet({ name: 'legacy-upper', passphrase: 'test-passphrase' })
+    const source = vault.storage.walletPath(wallet.id)
+    const target = vault.storage.walletPath('LEGACY_Wallet')
+    await import('node:fs/promises').then(({ rename }) => rename(source, target))
+
+    expect((await vault.listWallets()).some((entry) => entry.name === 'legacy-upper')).toBe(true)
+    expect((await vault.getWallet('LEGACY_Wallet')).name).toBe('legacy-upper')
+    expect((await vault.getLegacyIdentifierInventory()).wallets).toContain('LEGACY_Wallet')
+  })
+
   it('rejects a wallet directory symlink before filesystem operations', async () => {
     outsidePath = await mkdtemp(join(tmpdir(), 'altude-vault-outside-'))
     await symlink(
@@ -233,6 +279,18 @@ describe('API key management', () => {
 })
 
 describe('signing', () => {
+  it('does not include a supplied API token in lookup errors', async () => {
+    const passphrase = 'sign-pass'
+    const wallet = await vault.createWallet({ name: 'redaction-signer', passphrase })
+    const suppliedToken = 'ows_key_do-not-leak-this-token'
+
+    try {
+      await vault.signMessage(wallet.id, 'hello', suppliedToken)
+      throw new Error('Expected signing to fail')
+    } catch (err: unknown) {
+      expect(String(err)).not.toContain(suppliedToken)
+    }
+  })
   it('signs a message with passphrase (owner mode)', async () => {
     const passphrase = 'sign-pass'
     const wallet = await vault.createWallet({ name: 'signer', passphrase })
