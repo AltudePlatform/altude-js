@@ -118,10 +118,15 @@ export class AltudeWallet {
     this.#auth = config.auth
     this.#passkeys = config.passkeys ?? new BrowserPasskeyAdapter()
     this.#crypto = config.crypto ?? globalThis.crypto
-    this.#api = new EmbeddedWalletApi(config.apiKey, config.apiBaseUrl, config.fetch)
+    const app = config.auth.browserBroker
+    this.#api = new EmbeddedWalletApi(
+      config.apiKey,
+      config.apiBaseUrl,
+      config.fetch,
+      app?.sendAppId ? app.appId : undefined,
+    )
     this.#sessionTokens = config.sessionTokenStore ?? new MemorySessionTokenStore()
     const deployment = new URL(config.apiBaseUrl).toString().replace(/\/$/, '')
-    const app = config.auth.browserBroker
     this.#sessionScope = app
       ? Promise.resolve(JSON.stringify([deployment, 'broker', app.appId]))
       : this.#crypto.subtle

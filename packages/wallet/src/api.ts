@@ -29,8 +29,14 @@ export class EmbeddedWalletApi {
   readonly #apiKey: string
   readonly #baseUrl: string
   readonly #fetch: typeof fetch
+  readonly #browserAppId: string | undefined
 
-  constructor(apiKey: string, apiBaseUrl: string, fetchImpl: typeof fetch = globalThis.fetch) {
+  constructor(
+    apiKey: string,
+    apiBaseUrl: string,
+    fetchImpl: typeof fetch = globalThis.fetch,
+    browserAppId?: string,
+  ) {
     if (!apiKey.trim())
       throw new AltudeWalletError('CONFIGURATION', 'An Altude API key is required.')
     let baseUrl: URL
@@ -62,6 +68,7 @@ export class EmbeddedWalletApi {
     this.#apiKey = apiKey
     this.#baseUrl = baseUrl.toString().replace(/\/$/, '')
     this.#fetch = fetchImpl.bind(globalThis)
+    this.#browserAppId = browserAppId
   }
 
   async exchangeAuth0(
@@ -112,7 +119,14 @@ export class EmbeddedWalletApi {
         'The browser broker must support wallet access binding v1. Upgrade the backend; unsigned session binding is not supported.',
       )
     }
-    return requiredString(data, 'appId', 'AppId')
+    const appId = requiredString(data, 'appId', 'AppId')
+    if (this.#browserAppId !== undefined && appId !== this.#browserAppId) {
+      throw new AltudeWalletError(
+        'INVALID_RESPONSE',
+        'The browser broker returned an AppId that does not match the configured appId.',
+      )
+    }
+    return appId
   }
 
   get browserOrigin(): string {
@@ -197,9 +211,16 @@ export class EmbeddedWalletApi {
     })
     if (options.body !== undefined) headers.set('Content-Type', 'application/json')
     if (options.sessionToken) headers.set('Authorization', `Bearer ${options.sessionToken}`)
+    const appQuery =
+      this.#browserAppId !== undefined &&
+      (path.startsWith('/api/browser-wallet/') ||
+        path === '/api/EmbeddedWallet/session' ||
+        path === '/api/EmbeddedWallet/signout')
+        ? `?appId=${encodeURIComponent(this.#browserAppId)}`
+        : ''
     let response: Response
     try {
-      response = await this.#fetch(`${this.#baseUrl}${path}`, {
+      response = await this.#fetch(`${this.#baseUrl}${path}${appQuery}`, {
         method: options.method,
         headers,
         credentials: 'omit',

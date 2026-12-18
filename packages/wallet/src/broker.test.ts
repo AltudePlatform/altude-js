@@ -15,18 +15,17 @@ const identity = { IdentityTicket: 'single-use-ticket', IdentityKey: 'email|user
 describe('createBrowserWalletAuth', () => {
   let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
   let state: string
-  let requests: { path: string; body: Record<string, unknown> }[]
+  let requests: { path: string; query: string; body: Record<string, unknown> }[]
 
   beforeEach(() => {
     vi.stubGlobal('crypto', webcrypto)
     state = ''
     requests = []
     fetchMock = vi.fn<typeof fetch>((url, init) => {
-      const path = (
-        typeof url === 'string' ? url : url instanceof URL ? url.href : url.url
-      ).replace('https://api.example.test/api/browser-wallet', '')
+      const requestUrl = new URL(typeof url === 'string' || url instanceof URL ? url : url.url)
+      const path = requestUrl.pathname.replace('/api/browser-wallet', '')
       const body = parseBody(init)
-      requests.push({ path, body })
+      requests.push({ path, query: requestUrl.search, body })
       if (typeof body['State'] === 'string') state = body['State']
       if (path === '/config') return Promise.resolve(json(config))
       if (path === '/otp/start')
@@ -52,15 +51,19 @@ describe('createBrowserWalletAuth', () => {
     document.body.replaceChildren()
   })
 
-  const create = () =>
+  const create = (appId?: string) =>
     createBrowserWalletAuth({
       apiKey: 'client-safe-key',
       apiBaseUrl: 'https://api.example.test',
+      ...(appId === undefined ? {} : { appId }),
       fetch: fetchMock,
     })
 
-  it('discovers methods and authenticates OTP with S256 and a ticket, never provider tokens', async () => {
-    const broker = await create()
+  it.each([
+    { mode: 'legacy', appId: undefined, query: '' },
+    { mode: 'configured', appId: ' -17.42 ', query: '?appId=-17.42' },
+  ])('authenticates $mode OTP with S256 and a ticket, never provider tokens', async ({ appId, query }) => {
+    const broker = await create(appId)
     expect(broker.socialProviders).toEqual(['google-oauth2', 'apple'])
     expect(Object.isFrozen(broker.socialProviders)).toBe(true)
     expect(broker.auth.supportsOtpChannel?.('email')).toBe(true)
@@ -77,6 +80,12 @@ describe('createBrowserWalletAuth', () => {
       identityKey: 'email|user',
       broker: { identityTicket: 'single-use-ticket', appId: '-17.42', walletAccessVersion: 1 },
     })
+    expect(requests.map(({ path, query: search }) => [path, search])).toEqual([
+      ['/config', query],
+      ['/otp/start', query],
+      ['/otp/verify', query],
+      ['/redeem', query],
+    ])
     const redemption = requests.find(({ path }) => path === '/redeem')?.body
     expect(redemption).toMatchObject({ Code: 'one-time-code' })
     const verifier = redemption?.['CodeVerifier']
@@ -202,6 +211,36 @@ describe('createBrowserWalletAuth', () => {
     await expect(create()).rejects.toThrow('invalid response')
   })
 
+  it.each([
+    '',
+    ' ',
+    '+17.42',
+    '-017.42',
+    '-0.42',
+    '-17.00',
+    '-17.0',
+    '-17.-42',
+    '-17.42.1',
+    '-17.42&extra=true',
+    '2147483648.42',
+    '-2147483649.42',
+    '-17.2147483648',
+  ])('rejects invalid appId %j without contacting the broker', async (appId) => {
+    await expect(create(appId)).rejects.toMatchObject({
+      code: 'CONFIGURATION',
+      message: expect.stringContaining('appId'),
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a different broker AppId before authentication', async () => {
+    await expect(create('17.42')).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining('does not match the configured appId'),
+    })
+    expect(requests.map(({ path, query }) => [path, query])).toEqual([['/config', '?appId=17.42']])
+  })
+
   it('does not open Auth0 or fall back when the broker is missing', async () => {
     const open = vi.spyOn(window, 'open')
     fetchMock.mockResolvedValueOnce(json({}, 404))
@@ -214,7 +253,7 @@ describe('createBrowserWalletAuth', () => {
     const { popup, close } = mockPopup()
     const open = vi.spyOn(window, 'open').mockReturnValue(popup)
     const remove = vi.spyOn(window, 'removeEventListener')
-    const { auth } = await create()
+    const { auth } = await create('-17.42')
     const pending = auth.signInWithSocial?.('google-oauth2')
     expect(open).toHaveBeenCalledWith('about:blank', '_blank', expect.any(String))
     await vi.waitFor(() => {
@@ -237,7 +276,11 @@ describe('createBrowserWalletAuth', () => {
     })
     expect(close).toHaveBeenCalledTimes(1)
     expect(remove).toHaveBeenCalledWith('message', expect.any(Function))
-    expect(requests.filter(({ path }) => path === '/redeem')).toHaveLength(1)
+    expect(requests.map(({ path, query }) => [path, query])).toEqual([
+      ['/config', '?appId=-17.42'],
+      ['/authorize', '?appId=-17.42'],
+      ['/redeem', '?appId=-17.42'],
+    ])
     window.dispatchEvent(
       new MessageEvent('message', { origin: 'https://api.example.test', source: popup, data }),
     )
