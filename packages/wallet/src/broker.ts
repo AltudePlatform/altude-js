@@ -373,7 +373,7 @@ function normalizeAppId(value: string): string {
     !Number.isInteger(apiKeyId) ||
     apiKeyId <= 0 ||
     apiKeyId > maxId ||
-    `${tenantId}.${apiKeyId}` !== appId
+    `${String(tenantId)}.${String(apiKeyId)}` !== appId
   ) {
     throw new AltudeWalletError(
       'CONFIGURATION',

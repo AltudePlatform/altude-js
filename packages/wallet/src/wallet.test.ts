@@ -663,7 +663,7 @@ describe('AltudeWallet', () => {
     expect((await reopened.restoreSession()).address).toBe(state.address)
     await reopened.signOut()
     expect(sessionTokens.token).toBeNull()
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(
       [
         '/api/browser-wallet/config',
         '/api/browser-wallet/config',
@@ -687,11 +687,10 @@ describe('AltudeWallet', () => {
     fetchMock.mockClear()
     backend.appId = '17.42'
     const wallet = createWallet([], undefined, undefined, { auth })
-    await expect(wallet.connect(browserIdentity())).rejects.toMatchObject({
-      code: 'INVALID_RESPONSE',
-      message: expect.stringContaining('does not match the configured appId'),
-    })
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    const result = wallet.connect(browserIdentity())
+    await expect(result).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+    await expect(result).rejects.toThrow('does not match the configured appId')
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
       'https://api.example.test/api/browser-wallet/config?appId=-17.42',
     ])
     expect(store.records.size).toBe(0)

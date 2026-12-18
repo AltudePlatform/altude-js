@@ -227,18 +227,16 @@ describe('createBrowserWalletAuth', () => {
     '-2147483649.42',
     '-17.2147483648',
   ])('rejects invalid appId %j without contacting the broker', async (appId) => {
-    await expect(create(appId)).rejects.toMatchObject({
-      code: 'CONFIGURATION',
-      message: expect.stringContaining('appId'),
-    })
+    const result = create(appId)
+    await expect(result).rejects.toMatchObject({ code: 'CONFIGURATION' })
+    await expect(result).rejects.toThrow('appId')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('rejects a different broker AppId before authentication', async () => {
-    await expect(create('17.42')).rejects.toMatchObject({
-      code: 'INVALID_RESPONSE',
-      message: expect.stringContaining('does not match the configured appId'),
-    })
+    const result = create('17.42')
+    await expect(result).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+    await expect(result).rejects.toThrow('does not match the configured appId')
     expect(requests.map(({ path, query }) => [path, query])).toEqual([['/config', '?appId=17.42']])
   })
 
