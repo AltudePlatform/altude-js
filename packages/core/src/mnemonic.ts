@@ -9,8 +9,7 @@ import { generateMnemonic as _generateMnemonic, mnemonicToSeed, validateMnemonic
 import { wordlist } from '@scure/bip39/wordlists/english'
 import { HDKey } from '@scure/bip32'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { hmac } from '@noble/hashes/hmac.js'
-import { sha512 } from '@noble/hashes/sha2.js'
+import { deriveSlip10Ed25519 } from './slip10.js'
 import { SOLANA_DERIVATION_PATH } from './types.js'
 import { AltudeError } from './errors.js'
 
@@ -30,32 +29,6 @@ function validateAccountIndex(index: number): void {
       message: 'Solana derivation account index must be an integer between 0 and 2147483647.',
     })
   }
-}
-
-function deriveSlip10Ed25519(seed: Uint8Array, index: number): Uint8Array {
-  const ed25519Seed = Uint8Array.from([
-    0x65, 0x64, 0x32, 0x35, 0x35, 0x31, 0x39, 0x20, 0x73, 0x65, 0x65, 0x64,
-  ])
-  let master = hmac(sha512, ed25519Seed, seed)
-  let privateKey = master.slice(0, 32)
-  let chainCode = master.slice(32)
-
-  for (const component of [44, 501, index, 0]) {
-    const hardenedIndex = 0x80000000 + component
-    const data = new Uint8Array(37)
-    data[0] = 0
-    data.set(privateKey, 1)
-    data[33] = (hardenedIndex >>> 24) & 0xff
-    data[34] = (hardenedIndex >>> 16) & 0xff
-    data[35] = (hardenedIndex >>> 8) & 0xff
-    data[36] = hardenedIndex & 0xff
-
-    master = hmac(sha512, chainCode, data)
-    privateKey = master.slice(0, 32)
-    chainCode = master.slice(32)
-  }
-
-  return privateKey
 }
 
 /**
@@ -91,7 +64,7 @@ export async function deriveSolanaKeypair(
   const seed = await mnemonicToSeed(mnemonic)
 
   if (scheme === SLIP10_ED25519_DERIVATION_SCHEME) {
-    const privateKey = deriveSlip10Ed25519(seed, index)
+    const privateKey = deriveSlip10Ed25519(seed, [44, 501, index, 0])
     return {
       privateKey,
       publicKey: ed25519.getPublicKey(privateKey),
