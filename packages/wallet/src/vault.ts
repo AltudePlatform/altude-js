@@ -79,10 +79,7 @@ export class WalletVault {
     this.#requireExplicitCustody = options.requireExplicitCustody ?? false
   }
 
-  async getOrCreateAddress(
-    identityKey: string,
-    custody?: WalletProtection,
-  ): Promise<string> {
+  async getOrCreateAddress(identityKey: string, custody?: WalletProtection): Promise<string> {
     this.#assertIdentityKey(identityKey)
     const operation = this.#operation(identityKey)
     await this.#writeQueue
@@ -109,32 +106,27 @@ export class WalletVault {
     const secret = randomBytes(this.#crypto, 32)
     const publicKey = encodeBase58(ed25519.getPublicKey(secret))
     try {
+      const candidate: WalletStoreRecord =
+        custody === 'passkey'
+          ? await this.#createPasskeyRecord(identityKey, publicKey, secret, operation)
+          : { identityKey, publicKey, protection: 'device-local', secret: secret.slice() }
       const { record, created } = await this.#write(
         identityKey,
         operation,
-        () =>
-          this.#store.createIfAbsent({
-            identityKey,
-            publicKey,
-            protection: 'device-local',
-            secret: secret.slice(),
-          }),
+        () => this.#store.createIfAbsent(candidate),
         // Persist creation even after cancellation: another tab may already have adopted it.
       )
       this.#assertCurrent(identityKey, operation)
       if (created) {
         this.#unlocked.set(identityKey, secret)
-        if (custody === 'passkey') {
-          try {
-            await this.protectWithPasskey(identityKey)
-          } catch (error) {
-            this.#unlocked.delete(identityKey)
-            await this.#store.delete(identityKey)
-            throw error
-          }
-        }
       } else {
         secret.fill(0)
+        if (custody === 'device-local' && record.protection === 'passkey') {
+          throw new AltudeWalletError(
+            'CONFIGURATION',
+            'This wallet is passkey-protected and cannot be downgraded to device-local custody.',
+          )
+        }
         if (custody === 'passkey' && record.protection === 'device-local') {
           await this.protectWithPasskey(identityKey)
         }
@@ -258,100 +250,108 @@ export class WalletVault {
           'The local wallet key changed before passkey protection could be applied.',
         )
       }
-      const currentLocation = Reflect.get(globalThis, 'location') as Location | undefined
-      const rpId = currentLocation?.hostname
-      if (!rpId)
-        throw new AltudeWalletError(
-          'CONFIGURATION',
-          'A browser origin is required for passkey protection.',
-        )
-      const prfSalt = randomBytes(this.#crypto, 32)
-      const registration = await this.#passkeys.register({
-        challenge: createPasskeyChallenge(this.#crypto),
-        userId: randomBytes(this.#crypto, 32),
-        userName: `altude-${record.publicKey.slice(0, 8)}`,
-        rpId,
-        rpName: 'Altude Wallet',
-        prfSalt,
-      })
-      let kek = registration.kek
-      try {
-        this.#assertCurrent(identityKey, operation)
-        if (!kek) {
-          kek = await this.#passkeys.deriveKey({
-            challenge: createPasskeyChallenge(this.#crypto),
-            credentialId: registration.credentialId,
-            rpId,
-            prfSalt,
-          })
-        }
-        this.#assertCurrent(identityKey, operation)
-        const iv = randomBytes(this.#crypto, 12)
-        const key = await this.#crypto.subtle.importKey(
-          'raw',
-          toArrayBuffer(kek),
-          'AES-GCM',
-          false,
-          ['encrypt'],
-        )
-        this.#assertCurrent(identityKey, operation)
-        const ciphertext = new Uint8Array(
-          await this.#crypto.subtle.encrypt(
-            { name: 'AES-GCM', iv: toArrayBuffer(iv) },
-            key,
-            toArrayBuffer(secret),
-          ),
-        )
-        this.#assertCurrent(identityKey, operation)
-        await this.#write(
-          identityKey,
-          operation,
-          () =>
-            this.#store.update(identityKey, (current) => {
-              if (!current) {
-                throw new AltudeWalletError(
-                  'WALLET_NOT_FOUND',
-                  'No local wallet exists for this identity.',
+      const protectedRecord = await this.#createPasskeyRecord(
+        identityKey,
+        record.publicKey,
+        secret,
+        operation,
+      )
+      await this.#write(
+        identityKey,
+        operation,
+        () =>
+          this.#store.update(identityKey, (current) => {
+            if (!current) {
+              throw new AltudeWalletError(
+                'WALLET_NOT_FOUND',
+                'No local wallet exists for this identity.',
+              )
+            }
+            if (!sameProtection(current, record)) {
+              throw new AltudeWalletError(
+                'WALLET_LOCKED',
+                'Wallet protection changed while passkey registration was in progress.',
+              )
+            }
+            return withProtection(current, protectedRecord)
+          }),
+        (written) =>
+          written
+            ? this.#store
+                .update(identityKey, (current) =>
+                  current && sameProtection(current, written)
+                    ? withProtection(current, record)
+                    : current,
                 )
-              }
-              if (!sameProtection(current, record)) {
-                throw new AltudeWalletError(
-                  'WALLET_LOCKED',
-                  'Wallet protection changed while passkey registration was in progress.',
-                )
-              }
-              return withProtection(current, {
-                identityKey: current.identityKey,
-                publicKey: current.publicKey,
-                ...(current.serverUserId !== undefined
-                  ? { serverUserId: current.serverUserId }
-                  : {}),
-                protection: 'passkey',
-                ciphertext,
-                iv,
-                prfSalt,
-                credentialId: registration.credentialId,
-                rpId,
-              })
-            }),
-          (written) =>
-            written
-              ? this.#store
-                  .update(identityKey, (current) =>
-                    current && sameProtection(current, written)
-                      ? withProtection(current, record)
-                      : current,
-                  )
-                  .then(() => undefined)
-              : Promise.resolve(),
-        )
-        this.#assertCurrent(identityKey, operation)
-        this.#unlocked.set(identityKey, secret.slice())
-      } finally {
-        kek?.fill(0)
-      }
+                .then(() => undefined)
+            : Promise.resolve(),
+      )
+      this.#assertCurrent(identityKey, operation)
+      this.#unlocked.set(identityKey, secret.slice())
     } finally {
       secret.fill(0)
+    }
+  }
+
+  async #createPasskeyRecord(
+    identityKey: string,
+    publicKey: string,
+    secret: Uint8Array,
+    operation: VaultOperation,
+  ): Promise<WalletStoreRecord> {
+    const currentLocation = Reflect.get(globalThis, 'location') as Location | undefined
+    const rpId = currentLocation?.hostname
+    if (!rpId)
+      throw new AltudeWalletError(
+        'CONFIGURATION',
+        'A browser origin is required for passkey protection.',
+      )
+    const prfSalt = randomBytes(this.#crypto, 32)
+    const registration = await this.#passkeys.register({
+      challenge: createPasskeyChallenge(this.#crypto),
+      userId: randomBytes(this.#crypto, 32),
+      userName: `altude-${publicKey.slice(0, 8)}`,
+      rpId,
+      rpName: 'Altude Wallet',
+      prfSalt,
+    })
+    let kek = registration.kek
+    try {
+      this.#assertCurrent(identityKey, operation)
+      if (!kek) {
+        kek = await this.#passkeys.deriveKey({
+          challenge: createPasskeyChallenge(this.#crypto),
+          credentialId: registration.credentialId,
+          rpId,
+          prfSalt,
+        })
+      }
+      this.#assertCurrent(identityKey, operation)
+      const iv = randomBytes(this.#crypto, 12)
+      const key = await this.#crypto.subtle.importKey('raw', toArrayBuffer(kek), 'AES-GCM', false, [
+        'encrypt',
+      ])
+      this.#assertCurrent(identityKey, operation)
+      const ciphertext = new Uint8Array(
+        await this.#crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+          key,
+          toArrayBuffer(secret),
+        ),
+      )
+      this.#assertCurrent(identityKey, operation)
+      return {
+        identityKey,
+        publicKey,
+        protection: 'passkey',
+        ciphertext,
+        iv,
+        prfSalt,
+        credentialId: registration.credentialId,
+        rpId,
+      }
+    } finally {
+      kek?.fill(0)
     }
   }
 

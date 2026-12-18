@@ -51,12 +51,104 @@ describe('WalletVault', () => {
       requireExplicitCustody: true,
     })
 
-    await vault.getOrCreateAddress('issuer|explicit-passkey', 'passkey')
+    const address = await vault.getOrCreateAddress('issuer|explicit-passkey', 'passkey')
     const record = await store.get('issuer|explicit-passkey')
 
     expect(record?.protection).toBe('passkey')
     expect(record?.secret).toBeUndefined()
     expect(record?.ciphertext).toBeDefined()
+
+    const reopened = new WalletVault({
+      store: new IndexedDbWalletStore(indexedDB),
+      passkeys: testPasskey,
+    })
+    await reopened.unlockWithPasskey('issuer|explicit-passkey')
+    const signer = await reopened.getSigner('issuer|explicit-passkey')
+    const message = new Uint8Array([8, 9])
+    const signature = await signer.signTransactionMessage?.(message)
+    if (!signature) throw new Error('Expected signature')
+    expect(signer.address).toBe(address)
+    expect(ed25519.verify(signature, message, decodeBase58(address))).toBe(true)
+  })
+
+  it('does not publish a key during cancelled passkey registration or delete a concurrent adoption', async () => {
+    vi.stubGlobal('location', { hostname: 'localhost' })
+    const started = deferred<boolean>()
+    const finish = deferred<boolean>()
+    const passkeys: PasskeyAdapter = {
+      ...testPasskey,
+      async register() {
+        started.resolve(true)
+        await finish.promise
+        throw new Error('Registration cancelled')
+      },
+    }
+    const store = new IndexedDbWalletStore(indexedDB)
+    const first = new WalletVault({ store, passkeys })
+    const second = new WalletVault({ store: new IndexedDbWalletStore(indexedDB) })
+    const identityKey = 'issuer|cancelled-passkey-creation'
+    const pending = first.getOrCreateAddress(identityKey, 'passkey')
+    const cancelled = expect(pending).rejects.toThrow('Registration cancelled')
+    await started.promise
+    expect(await store.get(identityKey)).toBeUndefined()
+    const address = await second.getOrCreateAddress(identityKey, 'device-local')
+    await second.associateServerUser(identityKey, 'registered-owner')
+    finish.resolve(true)
+    await cancelled
+    expect(await store.get(identityKey)).toMatchObject({
+      publicKey: address,
+      protection: 'device-local',
+      serverUserId: 'registered-owner',
+    })
+    await second.unlock(identityKey)
+    expect((await second.getSigner(identityKey)).address).toBe(address)
+  })
+
+  it('leaves no record when passkey registration is cancelled without a competing creator', async () => {
+    vi.stubGlobal('location', { hostname: 'localhost' })
+    const store = new IndexedDbWalletStore(indexedDB)
+    const vault = new WalletVault({
+      store,
+      passkeys: { ...testPasskey, register: () => Promise.reject(new Error('Cancelled')) },
+    })
+    await expect(vault.getOrCreateAddress('issuer|cancelled-alone', 'passkey')).rejects.toThrow(
+      'Cancelled',
+    )
+    expect(await store.get('issuer|cancelled-alone')).toBeUndefined()
+    expect(vault.isUnlocked('issuer|cancelled-alone')).toBe(false)
+  })
+
+  it('does not replace a concurrently created wallet after passkey registration succeeds', async () => {
+    vi.stubGlobal('location', { hostname: 'localhost' })
+    const started = deferred<boolean>()
+    const registration = deferred<{ credentialId: Uint8Array; kek: Uint8Array }>()
+    const passkeys: PasskeyAdapter = {
+      ...testPasskey,
+      register() {
+        started.resolve(true)
+        return registration.promise
+      },
+    }
+    const store = new IndexedDbWalletStore(indexedDB)
+    const first = new WalletVault({ store, passkeys })
+    const second = new WalletVault({ store: new IndexedDbWalletStore(indexedDB) })
+    const identityKey = 'issuer|passkey-creation-race'
+    const pending = first.getOrCreateAddress(identityKey, 'passkey')
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'WALLET_LOCKED' })
+    await started.promise
+    expect(await store.get(identityKey)).toBeUndefined()
+    const address = await second.getOrCreateAddress(identityKey, 'device-local')
+    await second.associateServerUser(identityKey, 'registered-owner')
+    registration.resolve({
+      credentialId: new Uint8Array([4, 5, 6]),
+      kek: new Uint8Array(32).fill(7),
+    })
+    await rejected
+    expect(await store.get(identityKey)).toMatchObject({
+      publicKey: address,
+      protection: 'device-local',
+      serverUserId: 'registered-owner',
+    })
   })
 
   it('selects a matching legacy address and rejects ambiguous IndexedDB records', async () => {
