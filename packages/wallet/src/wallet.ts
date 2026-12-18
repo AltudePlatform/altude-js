@@ -22,6 +22,7 @@ import type {
   SessionTokenRecord,
   WalletSession,
   WalletState,
+  WalletProtection,
   WalletTransactionIntent,
   WalletTransactionIntentSnapshot,
   WalletTransactionResult,
@@ -106,6 +107,7 @@ export class AltudeWallet {
   readonly #pendingExternalConnections = new Set<ExternalWalletProviderId>()
   readonly #browserKeyGenerations = new Map<string, number>()
   readonly #usedBrowserTickets = new Set<string>()
+  readonly #embeddedWalletCustody: WalletProtection | null
   #active: ActiveWallet | null = null
   #lifecycleGeneration = 0
   #lockGeneration = 0
@@ -116,6 +118,7 @@ export class AltudeWallet {
 
   constructor(config: AltudeWalletConfig) {
     this.#auth = config.auth
+    this.#embeddedWalletCustody = config.embeddedWalletCustody ?? null
     this.#passkeys = config.passkeys ?? new BrowserPasskeyAdapter()
     this.#crypto = config.crypto ?? globalThis.crypto
     this.#api = new EmbeddedWalletApi(config.apiKey, config.apiBaseUrl, config.fetch)
@@ -491,7 +494,11 @@ export class AltudeWallet {
     let address: string
     this.#emit({ type: 'setup:progress', stage: 'securing-device' })
     try {
-      address = await this.#vault.resolveAssociatedAddress(identity.identityKey, null)
+      address = await this.#vault.resolveAssociatedAddress(
+        identity.identityKey,
+        null,
+        this.#embeddedWalletCustody ?? undefined,
+      )
     } catch (error) {
       if (!this.#isCurrentLifecycle(generation)) return this.state
       throw error
@@ -631,6 +638,7 @@ export class AltudeWallet {
       const address = await this.#vault.resolveAssociatedAddress(
         localIdentity,
         access.walletAddress,
+        this.#embeddedWalletCustody ?? undefined,
       )
       current()
       const protection = await this.#vault.protection(localIdentity)

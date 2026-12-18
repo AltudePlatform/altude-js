@@ -225,6 +225,12 @@ export interface AltudeWalletConfig {
   apiBaseUrl: string
   network?: 'mainnet-beta' | 'devnet' | 'testnet'
   auth: WalletAuthProvider
+  /**
+   * Required before an embedded wallet key is first persisted.
+   * Use `device-local` only when the application explicitly opts into raw IndexedDB
+   * key custody; `passkey` requires passkey protection.
+   */
+  embeddedWalletCustody?: 'device-local' | 'passkey'
   externalWallets?: readonly ExternalWalletProvider[]
   store?: WalletStore
   sessionTokenStore?: SessionTokenStore

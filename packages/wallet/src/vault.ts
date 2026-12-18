@@ -403,6 +403,7 @@ export class WalletVault {
   async resolveAssociatedAddress(
     identityKey: string,
     registeredAddress: string | null,
+    custody?: WalletProtection,
   ): Promise<string> {
     const record = await this.findByIdentityKey(identityKey)
     if (registeredAddress !== null) {
@@ -430,7 +431,7 @@ export class WalletVault {
       }
       return record.publicKey
     }
-    return record?.publicKey ?? this.getOrCreateAddress(identityKey, 'device-local')
+    return record?.publicKey ?? this.getOrCreateAddress(identityKey, custody)
   }
 
   isUnlocked(identityKey: string): boolean {

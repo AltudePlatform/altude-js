@@ -42,6 +42,31 @@ describe('WalletVault', () => {
     expect(await store.get('issuer|explicit-custody')).toBeUndefined()
   })
 
+  it('uses the public custody policy before first associated-key persistence', async () => {
+    vi.stubGlobal('location', { hostname: 'localhost' })
+    const store = new IndexedDbWalletStore(indexedDB)
+    const vault = new WalletVault({
+      store,
+      passkeys: testPasskey,
+      requireExplicitCustody: true,
+    })
+
+    await expect(
+      vault.resolveAssociatedAddress('issuer|missing-policy', null),
+    ).rejects.toMatchObject({ code: 'CONFIGURATION' })
+    expect(await store.get('issuer|missing-policy')).toBeUndefined()
+
+    await vault.resolveAssociatedAddress('issuer|explicit-device-local', null, 'device-local')
+    expect(await store.get('issuer|explicit-device-local')).toMatchObject({
+      protection: 'device-local',
+    })
+
+    await vault.resolveAssociatedAddress('issuer|explicit-passkey', null, 'passkey')
+    expect(await store.get('issuer|explicit-passkey')).toMatchObject({
+      protection: 'passkey',
+    })
+  })
+
   it('creates passkey-protected keys without retaining a raw secret record', async () => {
     vi.stubGlobal('location', { hostname: 'localhost' })
     const store = new IndexedDbWalletStore(indexedDB)

@@ -36,6 +36,7 @@ const wallet = new AltudeWallet({
   apiBaseUrl,
   network: 'devnet',
   auth: broker.auth,
+  embeddedWalletCustody: 'passkey',
 })
 
 const unmount = mountWalletUI(document.querySelector('#wallet')!, wallet, {
@@ -62,11 +63,11 @@ to visible when available. They do not disable headless APIs, unlock controls,
 or transaction confirmations. Hiding passkey protection and lock removes those
 protections from the managed UI; applications should provide an alternative.
 
-Wallet protection depends on the creation flow: new keys created by embedded
-sign-in use device-local protection, while `createLocalWallet()` creates a
-passkey-protected local-only wallet. `WalletState.protection` reports the
-current mode. Applications can offer `protectWithPasskey()` to migrate an
-unlocked device-local wallet.
+Wallet protection depends on the creation flow. Applications set
+`embeddedWalletCustody` before new embedded sign-in persistence, and
+`createLocalWallet()` creates a passkey-protected local-only wallet.
+`WalletState.protection` reports the current mode. Applications can offer
+`protectWithPasskey()` to migrate an unlocked device-local wallet.
 
 ### Browser broker deployment and protocol
 
@@ -303,9 +304,16 @@ stored:
 | `device-local` | The raw signing key in this browser's IndexedDB. Same-origin JavaScript can access it. | Embedded sign-in unlocks it locally. |
 | `passkey` | AES-GCM-encrypted signing key and WebAuthn PRF metadata; the raw key is not retained in the stored record. | Requires the passkey that protected it and a PRF-capable authenticator. |
 
-New keys created by embedded sign-in use device-local protection. Local-only
-wallets created with `createLocalWallet()` are passkey-protected. Existing
-device-local records, including legacy records, are reported as
+Before new embedded sign-in provisioning, applications must set
+`embeddedWalletCustody` in `AltudeWalletConfig` to either `'passkey'` or
+`'device-local'`. `'device-local'` is an explicit opt-in to raw signing-key
+storage in IndexedDB. `'passkey'` creates a passkey-protected key. Omitting the
+policy prevents the SDK from creating a new embedded key before it is defined.
+This policy applies only to first persistence; existing records are preserved
+and are never silently downgraded or upgraded.
+
+Local-only wallets created with `createLocalWallet()` are passkey-protected.
+Existing device-local records, including legacy records, are reported as
 `WalletState.protection === 'device-local'`; they remain device-local until the
 application calls `protectWithPasskey()` while the wallet is unlocked. This
 migration wraps the key with a WebAuthn PRF-derived AES-GCM key.
