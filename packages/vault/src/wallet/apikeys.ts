@@ -19,7 +19,8 @@
 import type { OWSApiKey } from '@altude/core'
 import { apiKeyNotFound, apiKeyExpired } from '@altude/core'
 import type { NodeVaultStorage } from '../storage/index.js'
-import { loadWalletFile } from '../wallet/index.js'
+import { isSafeLegacyVaultIdentifier, isVaultIdentifier } from '../storage/index.js'
+import { assertNonEmptyPassphrase, loadWalletFile } from '../wallet/index.js'
 import {
   decryptWithPassphrase,
   encryptWithToken,
@@ -51,6 +52,8 @@ export async function createApiKey(
   options: CreateApiKeyOptions,
 ): Promise<CreatedApiKey> {
   const { name, walletId, passphrase, policyIds = [], expiresAt = null } = options
+  assertNonEmptyPassphrase(passphrase)
+  for (const policyId of policyIds) storage.policyPath(policyId)
 
   // Step 1-2: Load and decrypt wallet secret
   const wallet = await loadWalletFile(storage, walletId)
@@ -113,12 +116,12 @@ export async function resolveApiKeyAndDecrypt(
 
   // Validate wallet scope
   if (!key.wallet_ids.includes(walletId)) {
-    throw apiKeyNotFound(token)
+    throw apiKeyNotFound(key.id)
   }
 
   const encryptedSecret = key.wallet_secrets[walletId]
   if (!encryptedSecret) {
-    throw apiKeyNotFound(token)
+    throw apiKeyNotFound(key.id)
   }
 
   return decryptWithToken(encryptedSecret, token)
@@ -133,7 +136,8 @@ export async function listApiKeys(storage: NodeVaultStorage): Promise<OWSApiKey[
   const keys: OWSApiKey[] = []
   for (const entry of entries) {
     if (!entry.endsWith('.json')) continue
-    const id = entry.replace('.json', '')
+    const id = entry.slice(0, -'.json'.length)
+    if (!isVaultIdentifier(id) && !isSafeLegacyVaultIdentifier(id)) continue
     const raw = await storage.read(storage.keyPath(id))
     if (!raw) continue
     keys.push(JSON.parse(raw) as OWSApiKey)
@@ -156,11 +160,12 @@ async function findApiKeyByHash(storage: NodeVaultStorage, tokenHash: string): P
   const entries = await storage.list(storage.keysDir())
   for (const entry of entries) {
     if (!entry.endsWith('.json')) continue
-    const id = entry.replace('.json', '')
+    const id = entry.slice(0, -'.json'.length)
+    if (!isVaultIdentifier(id) && !isSafeLegacyVaultIdentifier(id)) continue
     const raw = await storage.read(storage.keyPath(id))
     if (!raw) continue
     const k = JSON.parse(raw) as OWSApiKey
     if (k.token_hash === tokenHash) return k
   }
-  throw apiKeyNotFound(tokenHash)
+  throw apiKeyNotFound('unknown')
 }

@@ -10,7 +10,7 @@
  *   const vault = new AltudeVault('/custom')  // custom vault path
  *
  *   // Owner operations (passphrase, no policy enforcement)
- *   const wallet = await vault.createWallet({ name: 'agent-treasury' })
+ *   const wallet = await vault.createWallet({ name: 'agent-treasury', passphrase: '...' })
  *   const info = await vault.getWallet('agent-treasury')
  *   const mnemonic = await vault.exportWallet('agent-treasury', passphrase)
  *
@@ -30,12 +30,14 @@ import {
   importWalletMnemonic,
   importWalletPrivateKey,
   importSolanaKeypairJson,
+  changeWalletPassphrase,
   exportWallet,
   listWallets,
   getWallet,
   deleteWallet,
   renameWallet,
   loadWalletFile,
+  walletToInfo,
 } from './wallet/index.js'
 import type { CreateApiKeyOptions, CreatedApiKey } from './wallet/apikeys.js'
 import {
@@ -49,6 +51,7 @@ import type { AuditEventType } from './audit/index.js'
 import { appendAuditLog } from './audit/index.js'
 import { decryptWithPassphrase } from './crypto/index.js'
 import { deriveSolanaKeypair } from '@altude/core'
+import { isVaultIdentifier, isSafeLegacyVaultIdentifier } from './storage/index.js'
 
 // ---------------------------------------------------------------------------
 // AltudeVault
@@ -74,7 +77,7 @@ export class AltudeVault {
   async importWalletMnemonic(
     name: string,
     mnemonic: string,
-    passphrase?: string,
+    passphrase: string,
     network?: 'mainnet-beta' | 'devnet' | 'testnet',
   ): Promise<WalletInfo> {
     const info = await importWalletMnemonic(this.storage, name, mnemonic, passphrase, network)
@@ -85,7 +88,7 @@ export class AltudeVault {
   async importWalletPrivateKey(
     name: string,
     privateKey: Uint8Array,
-    passphrase?: string,
+    passphrase: string,
     network?: 'mainnet-beta' | 'devnet' | 'testnet',
   ): Promise<WalletInfo> {
     const info = await importWalletPrivateKey(this.storage, name, privateKey, passphrase, network)
@@ -96,7 +99,7 @@ export class AltudeVault {
   async importSolanaKeypairJson(
     name: string,
     keypairJsonPath: string,
-    passphrase?: string,
+    passphrase: string,
     network?: 'mainnet-beta' | 'devnet' | 'testnet',
   ): Promise<WalletInfo> {
     return importSolanaKeypairJson(this.storage, name, keypairJsonPath, passphrase, network)
@@ -108,8 +111,63 @@ export class AltudeVault {
     return result
   }
 
+  async changeWalletPassphrase(
+    nameOrId: string,
+    currentPassphrase: string,
+    newPassphrase: string,
+  ): Promise<WalletInfo> {
+    const wallet = await changeWalletPassphrase(
+      this.storage,
+      nameOrId,
+      currentPassphrase,
+      newPassphrase,
+    )
+    await this.#audit('wallet_passphrase_changed', { wallet_id: wallet.id })
+    return wallet
+  }
+
   async listWallets(): Promise<WalletInfo[]> {
     return listWallets(this.storage)
+  }
+
+  async detectLegacyEmptyPassphraseWallets(): Promise<WalletInfo[]> {
+    const matches: WalletInfo[] = []
+    for (const entry of await this.storage.list(this.storage.walletsDir())) {
+      if (!entry.endsWith('.json')) continue
+      const id = entry.slice(0, -'.json'.length)
+      if (!isVaultIdentifier(id) && !isSafeLegacyVaultIdentifier(id)) continue
+      const raw = await this.storage.read(this.storage.walletPath(id))
+      if (!raw) continue
+      try {
+        const wallet = JSON.parse(raw) as Awaited<ReturnType<typeof loadWalletFile>>
+        await decryptWithPassphrase(wallet.crypto, '')
+        matches.push(walletToInfo(wallet))
+      } catch {
+        // Nonmatching or damaged envelopes are intentionally omitted.
+      }
+    }
+    return matches
+  }
+
+  async getLegacyIdentifierInventory(): Promise<{
+    wallets: string[]
+    keys: string[]
+    policies: string[]
+  }> {
+    const inventory = { wallets: [] as string[], keys: [] as string[], policies: [] as string[] }
+    const directories = [
+      [this.storage.walletsDir(), inventory.wallets],
+      [this.storage.keysDir(), inventory.keys],
+      [this.storage.policiesDir(), inventory.policies],
+    ] as const
+    for (const [dir, output] of directories) {
+      for (const entry of await this.storage.list(dir)) {
+        if (!entry.endsWith('.json')) continue
+        const id = entry.slice(0, -'.json'.length)
+        if (!isVaultIdentifier(id) && isSafeLegacyVaultIdentifier(id)) output.push(id)
+      }
+    }
+    return inventory
   }
 
   async getWallet(nameOrId: string): Promise<WalletInfo> {
@@ -150,10 +208,7 @@ export class AltudeVault {
   // -------------------------------------------------------------------------
 
   async savePolicy(policy: OWSPolicy): Promise<void> {
-    await this.storage.write(
-      this.storage.policyPath(policy.id),
-      JSON.stringify(policy, null, 2),
-    )
+    await this.storage.write(this.storage.policyPath(policy.id), JSON.stringify(policy, null, 2))
   }
 
   async loadPolicy(id: string): Promise<OWSPolicy | null> {
@@ -180,9 +235,11 @@ export class AltudeVault {
     chainId: string,
     transactionBytes: Uint8Array,
     credential: string,
+    credentialType?: 'owner' | 'agent',
   ): Promise<SignResult> {
     const wallet = await loadWalletFile(this.storage, walletId)
-    const isAgent = credential.startsWith('ows_key_')
+    const isAgent =
+      credentialType === 'agent' || (credentialType === undefined && credential.startsWith('ows_key_'))
 
     let secret: Uint8Array
 
@@ -214,9 +271,11 @@ export class AltudeVault {
     message: string | Uint8Array,
     credential: string,
     encoding: 'utf8' | 'hex' = 'utf8',
+    credentialType?: 'owner' | 'agent',
   ): Promise<SignMessageResult> {
     const wallet = await loadWalletFile(this.storage, walletId)
-    const isAgent = credential.startsWith('ows_key_')
+    const isAgent =
+      credentialType === 'agent' || (credentialType === undefined && credential.startsWith('ows_key_'))
 
     let secret: Uint8Array
 
@@ -250,18 +309,14 @@ export class AltudeVault {
   // Internal helpers
   // -------------------------------------------------------------------------
 
-  async #evaluatePoliciesForAgent(
-    token: string,
-    walletId: string,
-    chainId: string,
-  ): Promise<void> {
+  async #evaluatePoliciesForAgent(token: string, walletId: string, chainId: string): Promise<void> {
     const { sha256Hex } = await import('./crypto/index.js')
     const tokenHash = await sha256Hex(token)
 
     // Find API key by token hash
     const keys = await listApiKeys(this.storage)
     const key = keys.find((k) => k.token_hash === tokenHash)
-    if (!key) throw apiKeyNotFound(token)
+    if (!key) throw apiKeyNotFound('unknown')
 
     // Load policies
     const policies: OWSPolicy[] = []

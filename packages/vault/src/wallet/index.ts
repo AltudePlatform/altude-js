@@ -8,17 +8,10 @@
  */
 
 import type { OWSWallet, OWSAccount, WalletInfo } from '@altude/core'
-import {
-  walletNotFound,
-  vaultStorageError,
-  CHAIN_IDS,
-  SOLANA_DERIVATION_PATH,
-} from '@altude/core'
+import { walletNotFound, vaultStorageError, CHAIN_IDS, SOLANA_DERIVATION_PATH } from '@altude/core'
 import type { NodeVaultStorage } from '../storage/index.js'
-import {
-  encryptWithPassphrase,
-  decryptWithPassphrase,
-} from '../crypto/index.js'
+import { isSafeLegacyVaultIdentifier, isVaultIdentifier } from '../storage/index.js'
+import { encryptWithPassphrase, decryptWithPassphrase } from '../crypto/index.js'
 import { generateMnemonic, deriveSolanaKeypair, deriveSolanaAddress } from '@altude/core'
 
 // ---------------------------------------------------------------------------
@@ -27,7 +20,7 @@ import { generateMnemonic, deriveSolanaKeypair, deriveSolanaAddress } from '@alt
 
 export interface CreateWalletOptions {
   name: string
-  passphrase?: string
+  passphrase: string
   words?: 12 | 24
   network?: 'mainnet-beta' | 'devnet' | 'testnet'
   vaultIndex?: number
@@ -37,7 +30,8 @@ export async function createWallet(
   storage: NodeVaultStorage,
   options: CreateWalletOptions,
 ): Promise<WalletInfo> {
-  const { name, passphrase = '', words = 12, network = 'mainnet-beta', vaultIndex = 0 } = options
+  const { name, passphrase, words = 12, network = 'mainnet-beta', vaultIndex = 0 } = options
+  assertNonEmptyPassphrase(passphrase)
 
   const mnemonic = generateMnemonic(words)
   return importWalletMnemonicInternal(storage, name, mnemonic, passphrase, network, vaultIndex)
@@ -51,10 +45,11 @@ export async function importWalletMnemonic(
   storage: NodeVaultStorage,
   name: string,
   mnemonic: string,
-  passphrase = '',
+  passphrase: string,
   network: 'mainnet-beta' | 'devnet' | 'testnet' = 'mainnet-beta',
   vaultIndex = 0,
 ): Promise<WalletInfo> {
+  assertNonEmptyPassphrase(passphrase)
   return importWalletMnemonicInternal(storage, name, mnemonic, passphrase, network, vaultIndex)
 }
 
@@ -66,6 +61,7 @@ async function importWalletMnemonicInternal(
   network: 'mainnet-beta' | 'devnet' | 'testnet',
   vaultIndex: number,
 ): Promise<WalletInfo> {
+  assertNonEmptyPassphrase(passphrase)
   const id = globalThis.crypto.randomUUID()
   const now = new Date().toISOString()
 
@@ -75,7 +71,8 @@ async function importWalletMnemonicInternal(
     account_id: `${chainId}:${address}`,
     address,
     chain_id: chainId,
-    derivation_path: vaultIndex === 0 ? SOLANA_DERIVATION_PATH : `m/44'/501'/${vaultIndex.toString()}'/0'`,
+    derivation_path:
+      vaultIndex === 0 ? SOLANA_DERIVATION_PATH : `m/44'/501'/${vaultIndex.toString()}'/0'`,
   }
 
   // Encrypt the mnemonic (as UTF-8 bytes)
@@ -104,9 +101,10 @@ export async function importWalletPrivateKey(
   storage: NodeVaultStorage,
   name: string,
   privateKey: Uint8Array,
-  passphrase = '',
+  passphrase: string,
   network: 'mainnet-beta' | 'devnet' | 'testnet' = 'mainnet-beta',
 ): Promise<WalletInfo> {
+  assertNonEmptyPassphrase(passphrase)
   const id = globalThis.crypto.randomUUID()
   const now = new Date().toISOString()
 
@@ -154,10 +152,11 @@ export async function importSolanaKeypairJson(
   storage: NodeVaultStorage,
   name: string,
   keypairJsonPath: string,
-  passphrase = '',
+  passphrase: string,
   network: 'mainnet-beta' | 'devnet' | 'testnet' = 'mainnet-beta',
 ): Promise<WalletInfo> {
-  const raw = await storage.read(keypairJsonPath)
+  assertNonEmptyPassphrase(passphrase)
+  const raw = await storage.readExternalFile(keypairJsonPath)
   if (!raw) {
     throw vaultStorageError(`Keypair file not found: ${keypairJsonPath}`)
   }
@@ -194,6 +193,32 @@ export async function exportWallet(
   }
 }
 
+export async function changeWalletPassphrase(
+  storage: NodeVaultStorage,
+  nameOrId: string,
+  currentPassphrase: string,
+  newPassphrase: string,
+): Promise<WalletInfo> {
+  assertNonEmptyPassphrase(newPassphrase)
+  if (newPassphrase.startsWith('ows_key_')) {
+    throw vaultStorageError('Owner passphrases cannot use the API-token credential prefix')
+  }
+  const wallet = await loadWalletFile(storage, nameOrId)
+  const path = storage.walletPath(wallet.id)
+  const originalRaw = await storage.read(path)
+  if (!originalRaw) throw walletNotFound(nameOrId)
+  const secret = await decryptWithPassphrase(wallet.crypto, currentPassphrase)
+
+  try {
+    const crypto = await encryptWithPassphrase(secret, newPassphrase)
+    const updated = { ...wallet, crypto }
+    await storage.writeAtomic(path, JSON.stringify(updated, null, 2), originalRaw)
+    return walletToInfo(updated)
+  } finally {
+    secret.fill(0)
+  }
+}
+
 // ---------------------------------------------------------------------------
 // listWallets / getWallet / deleteWallet / renameWallet
 // ---------------------------------------------------------------------------
@@ -203,7 +228,8 @@ export async function listWallets(storage: NodeVaultStorage): Promise<WalletInfo
   const wallets: WalletInfo[] = []
   for (const entry of entries) {
     if (!entry.endsWith('.json')) continue
-    const id = entry.replace('.json', '')
+    const id = entry.slice(0, -'.json'.length)
+    if (!isVaultIdentifier(id) && !isSafeLegacyVaultIdentifier(id)) continue
     const raw = await storage.read(storage.walletPath(id))
     if (!raw) continue
     wallets.push(walletToInfo(JSON.parse(raw) as OWSWallet))
@@ -240,21 +266,33 @@ export async function loadWalletFile(
   storage: NodeVaultStorage,
   nameOrId: string,
 ): Promise<OWSWallet> {
-  // Try direct ID lookup first
-  const byId = await storage.read(storage.walletPath(nameOrId))
-  if (byId) return JSON.parse(byId) as OWSWallet
+  if (isVaultIdentifier(nameOrId) || isSafeLegacyVaultIdentifier(nameOrId)) {
+    const byId = await storage.read(storage.walletPath(nameOrId))
+    if (byId) return JSON.parse(byId) as OWSWallet
+  }
 
   // Scan by name
   const entries = await storage.list(storage.walletsDir())
   for (const entry of entries) {
     if (!entry.endsWith('.json')) continue
-    const raw = await storage.read(storage.walletPath(entry.replace('.json', '')))
+    const id = entry.slice(0, -'.json'.length)
+    if (!isVaultIdentifier(id) && !isSafeLegacyVaultIdentifier(id)) continue
+    const raw = await storage.read(storage.walletPath(id))
     if (!raw) continue
     const w = JSON.parse(raw) as OWSWallet
     if (w.name === nameOrId || w.id === nameOrId) return w
   }
 
   throw walletNotFound(nameOrId)
+}
+
+export function assertNonEmptyPassphrase(passphrase: string): void {
+  if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
+    throw vaultStorageError('A non-empty passphrase is required')
+  }
+  if (passphrase.startsWith('ows_key_')) {
+    throw vaultStorageError('Owner passphrases cannot use the API-token credential prefix')
+  }
 }
 
 /**
@@ -281,7 +319,7 @@ export async function decryptSolanaKeypair(
   }
 }
 
-function walletToInfo(w: OWSWallet): WalletInfo {
+export function walletToInfo(w: OWSWallet): WalletInfo {
   return {
     id: w.id,
     name: w.name,

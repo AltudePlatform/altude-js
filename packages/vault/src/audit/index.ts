@@ -20,6 +20,7 @@ export type AuditEventType =
   | 'wallet_created'
   | 'wallet_deleted'
   | 'wallet_exported'
+  | 'wallet_passphrase_changed'
 
 export interface AuditLogEntry {
   timestamp: string // ISO 8601
