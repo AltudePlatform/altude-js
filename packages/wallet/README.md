@@ -96,7 +96,19 @@ Browser broker requests use `X-API-Key`, the browser-supplied `Origin`, no cooki
 and no automatic redirect following or grant retries. When configured, the SDK
 sends `?appId=…` on each request below and on broker session restore and sign-out
 (`/api/EmbeddedWallet/session` and `/api/EmbeddedWallet/signout`). It does not
-add the identifier to Auth0 or callback URLs:
+add the identifier to Auth0 or callback URLs.
+
+If an origin is revoked, the broker rejects scoped restore and sign-out from
+that origin. The SDK locks the wallet and keeps an unconfirmed sign-out pending;
+it does not retry without the App ID or erase the local signing key. Retry from
+the original origin if approval is restored. Otherwise contact the application
+operator; local cleanup is possible after the broker token expires and does not
+establish remote revocation. For older broker sessions without stored expiry,
+the first sign-out attempt starts a conservative 30-day window (the server's
+maximum broker session lifetime). The pending token is never usable to restore
+or sign. Retain the original browser data to keep the wallet key.
+
+Broker endpoints:
 
 | Endpoint under `/api/browser-wallet` | Request / response |
 | --- | --- |

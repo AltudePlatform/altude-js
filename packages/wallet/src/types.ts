@@ -186,6 +186,8 @@ export type SessionTokenRecord =
       sessionId: string
       token: string
       appId?: string
+      /** Local deadline for discarding an expired broker token, not proof of revocation. */
+      expiresAtMs?: number
     }
 
 export interface SessionTokenStore {

@@ -25,6 +25,9 @@ export class BrowserWalletConflictError extends AltudeWalletError {
   }
 }
 
+// WalletAccessBridge bounds broker sessions to 30 days, including legacy no-selector sessions.
+export const MAX_BROKER_SESSION_MS = 30 * 24 * 60 * 60 * 1000
+
 export class EmbeddedWalletApi {
   readonly #apiKey: string
   readonly #baseUrl: string
@@ -91,7 +94,7 @@ export class EmbeddedWalletApi {
     walletAddress: string,
     challengeId: string,
     signature: string,
-  ): Promise<{ token: string; user: WalletUser; appId: string; userId: string }> {
+  ): Promise<{ token: string; user: WalletUser; appId: string; userId: string; expiresAtMs: number }> {
     if (!identityTicket.trim())
       throw new AltudeWalletError('AUTHENTICATION', 'A browser identity ticket is required.')
     if (!walletAddress.trim())
@@ -108,7 +111,13 @@ export class EmbeddedWalletApi {
     const result = normalizeExchange(data)
     const scope = normalizeScope(data)
     if (!scope || result.user.id !== scope.userId) throw invalidBrowserResponse()
-    return { ...result, ...scope }
+    const expiresIn = field(data, 'expiresIn', 'ExpiresIn')
+    // The broker rounds down remaining seconds. Round up from receipt, not request dispatch.
+    const expiresAtMs = Date.now() +
+      (typeof expiresIn === 'number' && Number.isSafeInteger(expiresIn) && expiresIn > 0
+        ? Math.min((expiresIn + 1) * 1000, MAX_BROKER_SESSION_MS)
+        : MAX_BROKER_SESSION_MS)
+    return { ...result, ...scope, expiresAtMs }
   }
 
   async browserAppId(): Promise<string> {
