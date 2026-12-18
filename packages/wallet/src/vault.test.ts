@@ -3,7 +3,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IndexedDbWalletStore } from './storage.js'
 import { WalletVault } from './vault.js'
-import type { PasskeyAdapter, WalletStore } from './types.js'
+import type { PasskeyAdapter, WalletStore, WalletStoreRecord } from './types.js'
 import { decodeBase58 } from './crypto.js'
 
 function deferred<T>() {
@@ -12,6 +12,44 @@ function deferred<T>() {
     resolve = resolvePromise
   })
   return { promise, resolve }
+}
+
+function trackWalletStoreWrites(store: WalletStore, identityKey: string) {
+  const writes: WalletStoreRecord[] = []
+  const capture = (record: WalletStoreRecord | undefined) => {
+    if (!record || record.identityKey !== identityKey) return
+    writes.push(
+      Object.fromEntries(
+        Object.entries(record).map(([key, value]) => [
+          key,
+          value instanceof Uint8Array ? value.slice() : value,
+        ]),
+      ) as WalletStoreRecord,
+    )
+  }
+
+  const trackedStore: WalletStore = {
+    get: (key) => store.get(key),
+    getAllByServerUserId: (userId) => store.getAllByServerUserId(userId),
+    createIfAbsent(record) {
+      capture(record)
+      return store.createIfAbsent(record)
+    },
+    update(key, update) {
+      return store.update(key, (record) => {
+        const updated = update(record)
+        capture(updated)
+        return updated
+      })
+    },
+    put(record) {
+      capture(record)
+      return store.put(record)
+    },
+    delete: (key) => store.delete(key),
+  }
+
+  return { store: trackedStore, writes }
 }
 
 const testPasskey: PasskeyAdapter = {
@@ -67,18 +105,47 @@ describe('WalletVault', () => {
     })
   })
 
-  it('creates passkey-protected keys without retaining a raw secret record', async () => {
+  it('persists only a protected record after passkey registration and can reopen and sign', async () => {
     vi.stubGlobal('location', { hostname: 'localhost' })
     const store = new IndexedDbWalletStore(indexedDB)
+    const identityKey = 'issuer|passkey-first-create-reopen'
+    const started = deferred<boolean>()
+    const finish = deferred<boolean>()
+    const passkeys: PasskeyAdapter = {
+      ...testPasskey,
+      async register() {
+        started.resolve(true)
+        await finish.promise
+        return {
+          credentialId: new Uint8Array([4, 5, 6]),
+          kek: new Uint8Array(32).fill(7),
+        }
+      },
+    }
+    const tracked = trackWalletStoreWrites(store, identityKey)
     const vault = new WalletVault({
-      store,
-      passkeys: testPasskey,
+      store: tracked.store,
+      passkeys,
       requireExplicitCustody: true,
     })
 
-    const address = await vault.getOrCreateAddress('issuer|explicit-passkey', 'passkey')
-    const record = await store.get('issuer|explicit-passkey')
+    const pending = vault.getOrCreateAddress(identityKey, 'passkey')
+    await started.promise
+    expect(tracked.writes).toEqual([])
+    expect(await store.get(identityKey)).toBeUndefined()
 
+    finish.resolve(true)
+    const address = await pending
+    expect(tracked.writes).toHaveLength(1)
+    expect(
+      tracked.writes.every(
+        (record) =>
+          record.protection === 'passkey' &&
+          record.secret === undefined &&
+          record.ciphertext instanceof Uint8Array,
+      ),
+    ).toBe(true)
+    const record = await store.get(identityKey)
     expect(record?.protection).toBe('passkey')
     expect(record?.secret).toBeUndefined()
     expect(record?.ciphertext).toBeDefined()
@@ -87,8 +154,8 @@ describe('WalletVault', () => {
       store: new IndexedDbWalletStore(indexedDB),
       passkeys: testPasskey,
     })
-    await reopened.unlockWithPasskey('issuer|explicit-passkey')
-    const signer = await reopened.getSigner('issuer|explicit-passkey')
+    await reopened.unlockWithPasskey(identityKey)
+    const signer = await reopened.getSigner(identityKey)
     const message = new Uint8Array([8, 9])
     const signature = await signer.signTransactionMessage?.(message)
     if (!signature) throw new Error('Expected signature')
@@ -109,17 +176,20 @@ describe('WalletVault', () => {
       },
     }
     const store = new IndexedDbWalletStore(indexedDB)
-    const first = new WalletVault({ store, passkeys })
-    const second = new WalletVault({ store: new IndexedDbWalletStore(indexedDB) })
     const identityKey = 'issuer|cancelled-passkey-creation'
+    const tracked = trackWalletStoreWrites(store, identityKey)
+    const first = new WalletVault({ store: tracked.store, passkeys })
+    const second = new WalletVault({ store: new IndexedDbWalletStore(indexedDB) })
     const pending = first.getOrCreateAddress(identityKey, 'passkey')
     const cancelled = expect(pending).rejects.toThrow('Registration cancelled')
     await started.promise
+    expect(tracked.writes).toEqual([])
     expect(await store.get(identityKey)).toBeUndefined()
     const address = await second.getOrCreateAddress(identityKey, 'device-local')
     await second.associateServerUser(identityKey, 'registered-owner')
     finish.resolve(true)
     await cancelled
+    expect(tracked.writes).toEqual([])
     expect(await store.get(identityKey)).toMatchObject({
       publicKey: address,
       protection: 'device-local',
@@ -132,15 +202,16 @@ describe('WalletVault', () => {
   it('leaves no record when passkey registration is cancelled without a competing creator', async () => {
     vi.stubGlobal('location', { hostname: 'localhost' })
     const store = new IndexedDbWalletStore(indexedDB)
+    const identityKey = 'issuer|cancelled-alone'
+    const tracked = trackWalletStoreWrites(store, identityKey)
     const vault = new WalletVault({
-      store,
+      store: tracked.store,
       passkeys: { ...testPasskey, register: () => Promise.reject(new Error('Cancelled')) },
     })
-    await expect(vault.getOrCreateAddress('issuer|cancelled-alone', 'passkey')).rejects.toThrow(
-      'Cancelled',
-    )
-    expect(await store.get('issuer|cancelled-alone')).toBeUndefined()
-    expect(vault.isUnlocked('issuer|cancelled-alone')).toBe(false)
+    await expect(vault.getOrCreateAddress(identityKey, 'passkey')).rejects.toThrow('Cancelled')
+    expect(tracked.writes).toEqual([])
+    expect(await store.get(identityKey)).toBeUndefined()
+    expect(vault.isUnlocked(identityKey)).toBe(false)
   })
 
   it('does not replace a concurrently created wallet after passkey registration succeeds', async () => {
