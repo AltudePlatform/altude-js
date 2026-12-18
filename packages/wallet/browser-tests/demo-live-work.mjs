@@ -31,10 +31,13 @@ try {
   const page = await browser.newPage()
   const gates = { verify: gate(), redeem: gate(), wallet: gate(), authorize: gate() }
   const paths = []
+  const appId = '-17.42'
+  let expectedQuery = ''
   let state
   await page.route('https://api.altude.so/**', async (route) => {
     const request = route.request()
-    const path = new URL(request.url()).pathname
+    const { pathname: path, search } = new URL(request.url())
+    assert.equal(search, path.startsWith('/api/browser-wallet/') ? expectedQuery : '')
     const headers = {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -45,7 +48,7 @@ try {
     let json = {}
     let status = 200
     if (path === '/api/browser-wallet/config') {
-      json = { AppId: 'test-app', WalletAccessVersion: 1, EmailOtp: true, SmsOtp: false, SocialProviders: ['google-oauth2'] }
+      json = { AppId: appId, WalletAccessVersion: 1, EmailOtp: true, SmsOtp: false, SocialProviders: ['google-oauth2'] }
     } else if (path === '/api/transaction/config') {
       json = { FeePayer: '11111111111111111111111111111111', RpcUrl: 'https://rpc.example.test', Token: 'test', TokenExpiration: null, RpcEnvironment: 'devnet', walletUi: { authMethods: { emailOtp: true, socialProviders: ['google-oauth2'] } } }
     } else if (path === '/api/browser-wallet/otp/start') {
@@ -76,11 +79,13 @@ try {
   const mode = page.getByLabel('Mode')
   const key = page.getByLabel('API key')
   const url = page.getByLabel('API URL')
+  const app = page.getByLabel('Dashboard App ID')
   const open = page.getByRole('button', { name: 'Open wallet' })
   const assertLocked = async () => {
     assert.equal(await mode.isDisabled(), true)
     assert.equal(await key.isDisabled(), true)
     assert.equal(await url.isDisabled(), true)
+    assert.equal(await app.isDisabled(), true)
     assert.equal(await open.isDisabled(), true)
   }
   await mode.selectOption('live')
@@ -104,7 +109,12 @@ try {
   await page.waitForFunction(() => !document.querySelector('#mode').disabled)
   assert.equal(await key.isEnabled(), true)
   assert.equal(await url.isEnabled(), true)
+  assert.equal(await app.isEnabled(), true)
+  await app.fill(appId)
+  expectedQuery = `?appId=${appId}`
+  const config = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/browser-wallet/config')
   await open.click()
+  assert.equal(new URL((await config).url()).search, expectedQuery)
   dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Continue with Google' }).click()
   await gates.authorize.arrived
@@ -117,7 +127,7 @@ try {
   await open.click()
   await page.getByRole('dialog').getByLabel('Email address').waitFor()
   assert.equal(paths.length, beforeMock)
-  console.log('Demo live-work locking passed (synthetic services).')
+  console.log('Demo legacy and App ID bootstrap, live-work locking, and offline mode passed (synthetic services).')
 } finally {
   await browser?.close()
   await vite.close()

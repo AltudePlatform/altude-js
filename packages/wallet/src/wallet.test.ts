@@ -8,7 +8,7 @@ import { AltudeGasStation } from '@altude/gasstation'
 import { createHash } from 'node:crypto'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { decodeBase58, encodeBase58 } from './crypto.js'
-import { AltudeWallet, AltudeWalletError, BrowserSessionTokenStore } from './index.js'
+import { AltudeWallet, AltudeWalletError, BrowserSessionTokenStore, createBrowserWalletAuth } from './index.js'
 import type {
   ExternalWalletProvider,
   AltudeWalletConfig,
@@ -527,15 +527,25 @@ describe('AltudeWallet', () => {
       sessionError: 'wallet_conflict',
       sessionUserId: 'broker-user',
       sessionAppId: '-17.42',
+      sessionExpiresIn: 60,
+      originRevoked: false,
       version: 1,
       mutateMessage: (message: string) => message,
     }
     fetchMock.mockImplementation(async (url: string, request: RequestInit) => {
       await Promise.resolve()
       expect(new Headers(request.headers).get('X-API-Key')).toBe('test-api-key')
-      if (url.endsWith('/config'))
-        return jsonResponse({ AppId: backend.appId, WalletAccessVersion: backend.version })
-      if (url.endsWith('/wallet')) {
+      const path = new URL(url).pathname
+      if (backend.originRevoked) throw new TypeError('Failed to fetch')
+      if (path === '/api/browser-wallet/config')
+        return jsonResponse({
+          AppId: backend.appId,
+          WalletAccessVersion: backend.version,
+          EmailOtp: true,
+          SmsOtp: false,
+          SocialProviders: [],
+        })
+      if (path === '/api/browser-wallet/wallet') {
         const body = JSON.parse(typeof request.body === 'string' ? request.body : '') as {
           IdentityTicket: string
         }
@@ -565,7 +575,7 @@ describe('AltudeWallet', () => {
           ExpiresIn: 60,
         })
       }
-      if (url.endsWith('/api/EmbeddedWallet/session')) {
+      if (path === '/api/EmbeddedWallet/session') {
         return jsonResponse({
           IsAuthenticated: true,
           AppId: backend.appId,
@@ -573,8 +583,8 @@ describe('AltudeWallet', () => {
           User: { Id: backend.userId, WalletAddress: backend.address },
         })
       }
-      if (url.endsWith('/signout')) return jsonResponse({ Success: true })
-      if (!url.endsWith('/api/browser-wallet/session')) throw new Error(`Unexpected URL ${url}`)
+      if (path === '/api/EmbeddedWallet/signout') return jsonResponse({ Success: true })
+      if (path !== '/api/browser-wallet/session') throw new Error(`Unexpected URL ${url}`)
       const body = JSON.parse(typeof request.body === 'string' ? request.body : '') as {
         WalletAddress: string
         Signature: string
@@ -606,6 +616,7 @@ describe('AltudeWallet', () => {
       return jsonResponse({
         Success: true,
         SessionToken: 'broker-session',
+        ExpiresIn: backend.sessionExpiresIn,
         AppId: backend.sessionAppId,
         UserId: backend.sessionUserId,
         User: { Id: backend.sessionUserId, WalletAddress: body.WalletAddress },
@@ -637,6 +648,109 @@ describe('AltudeWallet', () => {
     const request = fetchMock.mock.calls[0]?.[1] as RequestInit
     expect(new Headers(request.headers).get('X-API-Key')).toBe('test-api-key')
     expect(new Headers(request.headers).has('Authorization')).toBe(false)
+  })
+
+  const bootstrap = async (appId?: string) => {
+    const { auth } = await createBrowserWalletAuth({
+      apiKey: 'test-api-key',
+      apiBaseUrl: 'https://api.example.test',
+      ...(appId === undefined ? {} : { appId }),
+      fetch: fetchMock as typeof fetch,
+    })
+    return auth
+  }
+
+  it.each([
+    { mode: 'legacy', initial: undefined, restored: undefined },
+    { mode: 'configured', initial: '-17.42', restored: '-17.42' },
+    { mode: 'upgraded', initial: undefined, restored: '-17.42' },
+  ])('preserves the $mode wallet through setup, restore and sign-out', async ({ initial, restored }) => {
+    browserBackend()
+    const auth = await bootstrap(initial)
+    const { address } = await createWallet([], undefined, undefined, { auth }).connect(browserIdentity())
+    const reopened = createWallet([], undefined, undefined, { auth: await bootstrap(restored) })
+    expect(await reopened.restoreSession()).toMatchObject({ status: 'connected', address })
+    await reopened.signOut()
+    expect(sessionTokens.token).toBeNull()
+    const initialQuery = initial ? `?appId=${initial}` : ''
+    const restoredQuery = restored ? `?appId=${restored}` : ''
+    expect(fetchMock.mock.calls.map(([url]) => String(url).slice('https://api.example.test'.length))).toEqual([
+      `/api/browser-wallet/config${initialQuery}`,
+      `/api/browser-wallet/config${initialQuery}`,
+      `/api/browser-wallet/wallet${initialQuery}`,
+      `/api/browser-wallet/session${initialQuery}`,
+      `/api/browser-wallet/config${restoredQuery}`,
+      `/api/browser-wallet/config${restoredQuery}`,
+      `/api/EmbeddedWallet/session${restoredQuery}`,
+      `/api/EmbeddedWallet/signout${restoredQuery}`,
+    ])
+  })
+
+  it.each([
+    { mode: 'published deadline', oldRecord: false, waitMs: 61_000 },
+    { mode: 'older record without expiry', oldRecord: true, waitMs: 30 * 24 * 60 * 60_000 },
+  ])('keeps revoked-origin sign-out pending until expiry ($mode) without deleting keys', async ({ oldRecord, waitMs }) => {
+    let now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const backend = browserBackend()
+      const auth = await bootstrap('-17.42')
+      const wallet = createWallet([], undefined, undefined, { auth })
+      const { address } = await wallet.connect(browserIdentity())
+      if (oldRecord) {
+        const scope = JSON.stringify(['https://api.example.test', 'broker', '-17.42'])
+        await sessionTokens.update(scope, (record) => {
+          if (!record || record.status === 'empty') throw new Error('No broker session to migrate')
+          const legacy = { ...record }
+          delete legacy.expiresAtMs
+          return legacy
+        })
+      }
+      backend.originRevoked = true
+      fetchMock.mockClear()
+      await expect(wallet.signOut()).rejects.toMatchObject({ code: 'API' })
+      expect(wallet.state.status).toBe('disconnected')
+      expect(wallet.needsSignOutRetry).toBe(true)
+      const reopened = createWallet([], undefined, undefined, { auth })
+      now += waitMs - 1
+      await expect(reopened.restoreSession()).rejects.toThrow('Retry sign-out')
+      await expect(reopened.signOut()).rejects.toMatchObject({ code: 'API' })
+      expect(sessionTokens.token).toBe('broker-session')
+      expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(
+        Array(2).fill('https://api.example.test/api/EmbeddedWallet/signout?appId=-17.42'),
+      )
+      now += 1
+      const fresh = createWallet([], undefined, undefined, { auth })
+      expect((await fresh.restoreSession()).status).toBe('disconnected')
+      expect(sessionTokens.token).toBeNull()
+      await reopened.signOut()
+      expect(reopened.needsSignOutRetry).toBe(false)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      backend.originRevoked = false
+      expect(await fresh.connect(browserIdentity('new-ticket'))).toMatchObject({ status: 'connected', address })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('rejects an AppId mismatch from the wallet transport before wallet lookup', async () => {
+    const backend = browserBackend()
+    const { auth } = await createBrowserWalletAuth({
+      apiKey: 'test-api-key',
+      apiBaseUrl: 'https://api.example.test',
+      appId: '-17.42',
+      fetch: fetchMock as typeof fetch,
+    })
+    fetchMock.mockClear()
+    backend.appId = '17.42'
+    const wallet = createWallet([], undefined, undefined, { auth })
+    const result = wallet.connect(browserIdentity())
+    await expect(result).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+    await expect(result).rejects.toThrow('does not match the configured appId')
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://api.example.test/api/browser-wallet/config?appId=-17.42',
+    ])
+    expect(store.records.size).toBe(0)
   })
 
   it('rejects a broker session with a different application or user', async () => {

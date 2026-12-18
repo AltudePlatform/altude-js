@@ -25,12 +25,21 @@ export class BrowserWalletConflictError extends AltudeWalletError {
   }
 }
 
+// WalletAccessBridge bounds broker sessions to 30 days, including legacy no-selector sessions.
+export const MAX_BROKER_SESSION_MS = 30 * 24 * 60 * 60 * 1000
+
 export class EmbeddedWalletApi {
   readonly #apiKey: string
   readonly #baseUrl: string
   readonly #fetch: typeof fetch
+  readonly #browserAppId: string | undefined
 
-  constructor(apiKey: string, apiBaseUrl: string, fetchImpl: typeof fetch = globalThis.fetch) {
+  constructor(
+    apiKey: string,
+    apiBaseUrl: string,
+    fetchImpl: typeof fetch = globalThis.fetch,
+    browserAppId?: string,
+  ) {
     if (!apiKey.trim())
       throw new AltudeWalletError('CONFIGURATION', 'An Altude API key is required.')
     let baseUrl: URL
@@ -62,6 +71,7 @@ export class EmbeddedWalletApi {
     this.#apiKey = apiKey
     this.#baseUrl = baseUrl.toString().replace(/\/$/, '')
     this.#fetch = fetchImpl.bind(globalThis)
+    this.#browserAppId = browserAppId
   }
 
   async exchangeAuth0(
@@ -84,7 +94,7 @@ export class EmbeddedWalletApi {
     walletAddress: string,
     challengeId: string,
     signature: string,
-  ): Promise<{ token: string; user: WalletUser; appId: string; userId: string }> {
+  ): Promise<{ token: string; user: WalletUser; appId: string; userId: string; expiresAtMs: number }> {
     if (!identityTicket.trim())
       throw new AltudeWalletError('AUTHENTICATION', 'A browser identity ticket is required.')
     if (!walletAddress.trim())
@@ -101,7 +111,13 @@ export class EmbeddedWalletApi {
     const result = normalizeExchange(data)
     const scope = normalizeScope(data)
     if (!scope || result.user.id !== scope.userId) throw invalidBrowserResponse()
-    return { ...result, ...scope }
+    const expiresIn = field(data, 'expiresIn', 'ExpiresIn')
+    // The broker rounds down remaining seconds. Round up from receipt, not request dispatch.
+    const expiresAtMs = Date.now() +
+      (typeof expiresIn === 'number' && Number.isSafeInteger(expiresIn) && expiresIn > 0
+        ? Math.min((expiresIn + 1) * 1000, MAX_BROKER_SESSION_MS)
+        : MAX_BROKER_SESSION_MS)
+    return { ...result, ...scope, expiresAtMs }
   }
 
   async browserAppId(): Promise<string> {
@@ -112,7 +128,14 @@ export class EmbeddedWalletApi {
         'The browser broker must support wallet access binding v1. Upgrade the backend; unsigned session binding is not supported.',
       )
     }
-    return requiredString(data, 'appId', 'AppId')
+    const appId = requiredString(data, 'appId', 'AppId')
+    if (this.#browserAppId !== undefined && appId !== this.#browserAppId) {
+      throw new AltudeWalletError(
+        'INVALID_RESPONSE',
+        'The browser broker returned an AppId that does not match the configured appId.',
+      )
+    }
+    return appId
   }
 
   get browserOrigin(): string {
@@ -197,9 +220,16 @@ export class EmbeddedWalletApi {
     })
     if (options.body !== undefined) headers.set('Content-Type', 'application/json')
     if (options.sessionToken) headers.set('Authorization', `Bearer ${options.sessionToken}`)
+    const appQuery =
+      this.#browserAppId !== undefined &&
+      (path.startsWith('/api/browser-wallet/') ||
+        path === '/api/EmbeddedWallet/session' ||
+        path === '/api/EmbeddedWallet/signout')
+        ? `?appId=${encodeURIComponent(this.#browserAppId)}`
+        : ''
     let response: Response
     try {
-      response = await this.#fetch(`${this.#baseUrl}${path}`, {
+      response = await this.#fetch(`${this.#baseUrl}${path}${appQuery}`, {
         method: options.method,
         headers,
         credentials: 'omit',

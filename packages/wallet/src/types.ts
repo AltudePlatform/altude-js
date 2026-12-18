@@ -47,7 +47,12 @@ export interface WalletSession {
 
 export interface WalletAuthProvider {
   /** Discovery scope for the first-party browser broker, including restoration. */
-  browserBroker?: { appId: string; walletAccessVersion: 1 }
+  browserBroker?: {
+    appId: string
+    walletAccessVersion: 1
+    /** Send this AppId on broker requests when explicitly configured at bootstrap. */
+    sendAppId?: boolean
+  }
   startOtp?(channel: OtpChannel, identifier: string): Promise<void>
   verifyOtp?(channel: OtpChannel, identifier: string, code: string): Promise<WalletIdentityToken>
   /** Custom providers may opt into collecting the code in their own hosted login UI. */
@@ -181,6 +186,8 @@ export type SessionTokenRecord =
       sessionId: string
       token: string
       appId?: string
+      /** Local deadline for discarding an expired broker token, not proof of revocation. */
+      expiresAtMs?: number
     }
 
 export interface SessionTokenStore {
