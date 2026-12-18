@@ -210,6 +210,34 @@ describe('AltudeWallet', () => {
     expect((await createWallet().connect(browserIdentity('fresh'))).address).toBe(state.address)
   })
 
+  it('preserves passkey protection when a legacy wallet signs in again after sign-out', async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({ Success: true, SessionToken: 'session', User: { Id: 'user' } }),
+      ),
+    )
+    const identity = { identityKey: 'auth0|migrated', accessToken: 'access' }
+    const first = createWallet()
+    const initial = await first.connect(identity)
+    await first.protectWithPasskey()
+    await first.signOut()
+
+    const second = createWallet()
+    const reconnected = await second.connect(identity)
+
+    expect(reconnected).toMatchObject({
+      status: 'locked',
+      address: initial.address,
+      protection: 'passkey',
+      session: { user: { id: 'user' } },
+    })
+    expect(store.records.get(identity.identityKey)).toMatchObject({
+      publicKey: initial.address,
+      protection: 'passkey',
+    })
+    expect(store.records.get(identity.identityKey)?.secret).toBeUndefined()
+  })
+
   it('does not lock a newer legacy connection awaiting a local read when an older exchange finishes', async () => {
     const olderResponse = deferred<Response>()
     fetchMock.mockReturnValueOnce(olderResponse.promise)

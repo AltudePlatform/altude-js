@@ -491,7 +491,7 @@ export class AltudeWallet {
     let address: string
     this.#emit({ type: 'setup:progress', stage: 'securing-device' })
     try {
-      address = await this.#vault.getOrCreateAddress(identity.identityKey, 'device-local')
+      address = await this.#vault.resolveAssociatedAddress(identity.identityKey, null)
     } catch (error) {
       if (!this.#isCurrentLifecycle(generation)) return this.state
       throw error
