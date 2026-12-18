@@ -363,10 +363,11 @@ function normalizeAppId(value: string): string {
   const [tenant, key] = appId.split('.', 2)
   const tenantId = Number(tenant)
   const apiKeyId = Number(key)
-  // Match the API's canonical decimal representation of signed 32-bit IDs.
+  // Match the API's canonical nonzero tenant and positive key IDs.
   const maxId = 2 ** 31 - 1
   if (
     !Number.isInteger(tenantId) ||
+    tenantId === 0 ||
     tenantId < -maxId - 1 ||
     tenantId > maxId ||
     !Number.isInteger(apiKeyId) ||
