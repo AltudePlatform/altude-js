@@ -28,4 +28,11 @@ export type {
   PriorityLevelWithMaxLamports,
 } from './client.js'
 export { AltudeKoraClient, isKoraRequest } from './kora.js'
-export type { AltudeKoraClientOptions, KoraRequest } from './kora.js'
+export type {
+  AltudeKoraClientOptions,
+  KoraMetisBuildParams,
+  KoraMetisRouteParams,
+  KoraPayoutOrder,
+  KoraRequest,
+  KoraServerRequest,
+} from './kora.js'
