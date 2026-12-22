@@ -1,5 +1,12 @@
 # react-gas-station-demo
 
+## 0.0.16
+
+### Patch Changes
+
+- Updated dependencies [1d6f200]
+  - @altude/gasstation@3.1.0
+
 ## 0.0.15
 
 ### Patch Changes
