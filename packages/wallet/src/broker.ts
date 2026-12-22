@@ -1,6 +1,7 @@
 import { randomBytes, toArrayBuffer } from './crypto.js'
 import { AltudeWalletError } from './errors.js'
-import type { OtpChannel, WalletAuthProvider, WalletIdentityToken } from './types.js'
+import { browserSessionScope, isExpiredBrowserRevocation } from './storage.js'
+import type { OtpChannel, SessionTokenStore, WalletAuthProvider, WalletIdentityToken } from './types.js'
 
 export interface BrowserWalletAuthOptions {
   apiKey: string
@@ -29,6 +30,22 @@ interface OtpAttempt extends Attempt {
 
 const PATH = '/api/browser-wallet'
 const POPUP_TIMEOUT = 120_000
+
+/** Discards an expired, pending browser revocation locally. Does not contact the broker or touch wallet keys. */
+export async function clearExpiredBrowserWalletRevocation(options: {
+  apiBaseUrl: string
+  appId: string
+  sessionTokenStore: SessionTokenStore
+}): Promise<void> {
+  const appId = normalizeAppId(options.appId)
+  const deployment = secureUrl(options.apiBaseUrl).toString().replace(/\/$/, '')
+  const scope = browserSessionScope(deployment, appId)
+  await options.sessionTokenStore.update(scope, (record) =>
+    isExpiredBrowserRevocation(record) && record.appId === appId
+      ? { status: 'empty', revision: record.revision + 1 }
+      : record,
+  )
+}
 
 /** Uses the Altude confidential browser broker; Auth0 credentials remain server-side. */
 export async function createBrowserWalletAuth(

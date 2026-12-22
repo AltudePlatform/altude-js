@@ -8,7 +8,7 @@ import { AltudeWalletError } from './errors.js'
 import { assertPublicKey, toArrayBuffer } from './crypto.js'
 import { BrowserWalletConflictError, EmbeddedWalletApi, MAX_BROKER_SESSION_MS } from './api.js'
 import type { BrowserWalletAccess } from './api.js'
-import { MemorySessionTokenStore } from './storage.js'
+import { browserSessionScope, isExpiredBrowserRevocation, MemorySessionTokenStore } from './storage.js'
 import { WalletVault } from './vault.js'
 import { BrowserPasskeyAdapter } from './passkeys.js'
 import type {
@@ -128,7 +128,7 @@ export class AltudeWallet {
     this.#sessionTokens = config.sessionTokenStore ?? new MemorySessionTokenStore()
     const deployment = new URL(config.apiBaseUrl).toString().replace(/\/$/, '')
     this.#sessionScope = app
-      ? Promise.resolve(JSON.stringify([deployment, 'broker', app.appId]))
+      ? Promise.resolve(browserSessionScope(deployment, app.appId))
       : this.#crypto.subtle
           .digest('SHA-256', new TextEncoder().encode(config.apiKey))
           .then((digest) => JSON.stringify([deployment, 'api-key', base64(new Uint8Array(digest))]))
@@ -1128,7 +1128,7 @@ export class AltudeWallet {
       if (!this.#isCurrentLifecycle(generation)) return
       if (pending?.status === 'revocation-only' && (!targetSession || pending.sessionId === targetSession)) {
         this.#revocationSessionId = pending.sessionId
-        if (!this.#isExpiredRevocation(pending)) await this.#api.signOut(pending.token)
+        if (!isExpiredBrowserRevocation(pending)) await this.#api.signOut(pending.token)
         await this.#updateSession(generation, (current) =>
           current?.status === 'revocation-only' && current.sessionId === pending.sessionId
             ? { status: 'empty', revision: current.revision + 1 }
@@ -1670,21 +1670,13 @@ export class AltudeWallet {
   #readSessionRecord(generation: number): Promise<SessionTokenRecord | undefined> {
     return this.#withSessionStore(generation, async (scope) => {
       const record = await this.#sessionTokens.get(scope)
-      if (!this.#isExpiredRevocation(record)) return record
+      if (!isExpiredBrowserRevocation(record)) return record
       return this.#sessionTokens.update(scope, (current) =>
-        this.#isCurrentLifecycle(generation) && this.#isExpiredRevocation(current)
+        this.#isCurrentLifecycle(generation) && isExpiredBrowserRevocation(current)
           ? { status: 'empty', revision: current.revision + 1 }
           : current,
       )
     })
-  }
-
-  #isExpiredRevocation(
-    record: SessionTokenRecord | undefined,
-  ): record is StoredWalletSession & { status: 'revocation-only'; appId: string; expiresAtMs: number } {
-    return record?.status === 'revocation-only' && record.appId !== undefined &&
-      typeof record.expiresAtMs === 'number' && Number.isSafeInteger(record.expiresAtMs) &&
-      record.expiresAtMs > 0 && record.expiresAtMs <= Date.now()
   }
 
   #updateSession(

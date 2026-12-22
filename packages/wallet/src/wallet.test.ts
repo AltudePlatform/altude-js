@@ -8,7 +8,7 @@ import { AltudeGasStation } from '@altude/gasstation'
 import { createHash } from 'node:crypto'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { decodeBase58, encodeBase58 } from './crypto.js'
-import { AltudeWallet, AltudeWalletError, BrowserSessionTokenStore, createBrowserWalletAuth } from './index.js'
+import { AltudeWallet, AltudeWalletError, BrowserSessionTokenStore, clearExpiredBrowserWalletRevocation, createBrowserWalletAuth } from './index.js'
 import type {
   ExternalWalletProvider,
   AltudeWalletConfig,
@@ -719,13 +719,32 @@ describe('AltudeWallet', () => {
       expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(
         Array(2).fill('https://api.example.test/api/EmbeddedWallet/signout?appId=-17.42'),
       )
-      now += 1
+      if (!oldRecord) {
+        const cleanup = {
+          appId: '-17.42', apiBaseUrl: 'https://api.example.test/', sessionTokenStore: sessionTokens,
+        }
+        await clearExpiredBrowserWalletRevocation(cleanup)
+        expect(sessionTokens.token).toBe('broker-session')
+        now += 1
+        await clearExpiredBrowserWalletRevocation({ ...cleanup, appId: '-17.43' })
+        expect(sessionTokens.token).toBe('broker-session')
+        await clearExpiredBrowserWalletRevocation(cleanup)
+        expect(sessionTokens.token).toBeNull()
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+        await expect(bootstrap('-17.42')).rejects.toMatchObject({ code: 'API' })
+        expect(fetchMock).toHaveBeenLastCalledWith(
+          'https://api.example.test/api/browser-wallet/config?appId=-17.42', expect.anything(),
+        )
+        fetchMock.mockClear()
+      } else {
+        now += 1
+      }
       const fresh = createWallet([], undefined, undefined, { auth })
       expect((await fresh.restoreSession()).status).toBe('disconnected')
       expect(sessionTokens.token).toBeNull()
       await reopened.signOut()
       expect(reopened.needsSignOutRetry).toBe(false)
-      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenCalledTimes(oldRecord ? 2 : 0)
       backend.originRevoked = false
       expect(await fresh.connect(browserIdentity('new-ticket'))).toMatchObject({ status: 'connected', address })
     } finally {

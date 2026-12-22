@@ -9,6 +9,9 @@ Leave App ID blank only for an operator-configured legacy origin.
 Mock sign-in includes short simulated delays so the wallet setup progress is visible.
 Do not enter a server-secret key. The key stays in the page's memory and is not
 saved by the example.
+Live wallet sessions are kept in this tab's session storage. To verify session
+restore, reload the same tab, re-enter the API settings, and open the wallet:
+it should reconnect without a new OTP.
 
 After closing the wallet, mode and connection settings stay disabled until any
 in-flight wallet activity finishes. Closing the modal does not cancel sign-in.

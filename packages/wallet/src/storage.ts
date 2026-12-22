@@ -7,6 +7,18 @@ import type {
   WalletStoreRecord,
 } from './types.js'
 
+export function browserSessionScope(deployment: string, appId: string): string {
+  return JSON.stringify([deployment, 'broker', appId])
+}
+
+export function isExpiredBrowserRevocation(
+  record: SessionTokenRecord | undefined,
+): record is Exclude<SessionTokenRecord, { status: 'empty' }> & { status: 'revocation-only'; appId: string; expiresAtMs: number } {
+  return record?.status === 'revocation-only' && record.appId !== undefined &&
+    typeof record.expiresAtMs === 'number' && Number.isSafeInteger(record.expiresAtMs) &&
+    record.expiresAtMs > 0 && record.expiresAtMs <= Date.now()
+}
+
 const DATABASE_NAME = 'altude-wallet'
 const DATABASE_VERSION = 1
 const WALLET_STORE = 'wallets'
