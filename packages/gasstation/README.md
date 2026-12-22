@@ -171,9 +171,62 @@ separate authorizations for setup and payout; wait for setup confirmation
 before building a payout that uses the new account. Do not send a
 `route_ticket` with a payout order.
 
-These helpers do not enable sponsorship or create merchant signatures. Payouts
-require an operator-enabled budget. See the [API Kora contract](https://github.com/AltudePlatform/Altude-Platform-API#lazorkit-fee-sponsorship-post-apikora)
-for the signed payout messages, fee disclosure, and Metis configuration.
+### What the merchant signs
+
+Sign the following exact ASCII text with your merchant Ed25519 key. Use LF
+between lines and no trailing LF. Use canonical Base58 addresses and base-10
+integers without grouping. Use the Altude catalog cluster ID, not the cluster
+name. An order ID is case-sensitive, unique per tenant and cluster, and uses
+1–128 ASCII letters, digits, periods, underscores, or hyphens. The authorization
+can expire at most 15 minutes in the future.
+
+```text
+Altude Kora Payout Order v1
+TenantId: {tenant_id}
+ClusterId: {catalog_cluster_id}
+OrderId: {order_id}
+Vault: {lazorkit_vault_address}
+DepositTokenAccount: {payout_usdc_token_account}
+FeeTokenAccount: {merchant_usdc_fee_token_account}
+AmountBaseUnits: {payout_amount_in_usdc_base_units}
+ExpiresAtUnixSeconds: {expires_at}
+```
+
+For v2, replace the first line with `Altude Kora Payout Order v2` and insert
+these lines before `ExpiresAtUnixSeconds`:
+
+```text
+DepositAtaOwner: {deposit_owner_or_-}
+FeeAtaOwner: {fee_owner_or_-}
+RentReimbursementBaseUnits: {rent_reimbursement_or_0}
+```
+
+Use `-` for an account the transaction does not create. Payouts debit the
+vault's classic SPL USDC account in order: payout, application fee (amount
+multiplied by 0.5%, rounded down, and nonzero), then any authorized reimbursement.
+Present all amounts and the total debit before passkey approval. Do not reuse a
+payout order ID across order versions.
+
+For separate deposit setup, sign this message instead:
+
+```text
+Altude Kora Payout Setup v1
+TenantId: {tenant_id}
+ClusterId: {catalog_cluster_id}
+OrderId: {order_id}
+Vault: {lazorkit_vault_address}
+DepositOwner: {payout_deposit_owner}
+DepositTokenAccount: {payout_usdc_token_account}
+ExpiresAtUnixSeconds: {expires_at}
+```
+
+The setup transaction contains one vault-funded idempotent create for the
+canonical classic SPL USDC deposit ATA, with no transfer. Setup and payout can
+share the same order ID but each needs its own signature.
+
+Your server holds the private key. Give Altude only the public key and the
+merchant USDC fee token account. These helpers do not create merchant
+signatures or enable sponsorship. Payouts require an operator-enabled budget.
 
 ## What's included
 
