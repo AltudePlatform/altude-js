@@ -22,6 +22,9 @@
           <input id="api-url" name="apiUrl" type="url" value="https://api.altude.so" required />
           <label for="api-key">API key</label>
           <input id="api-key" name="apiKey" type="password" autocomplete="off" required />
+          <label for="app-id">Dashboard App ID</label>
+          <input id="app-id" name="appId" type="text" placeholder="-17.42" aria-describedby="app-id-help" />
+          <p id="app-id-help">Required for dashboard-verified origins. Leave blank only for operator-configured legacy origins.</p>
         </div>
         <button type="submit">Open wallet</button>
       </form>

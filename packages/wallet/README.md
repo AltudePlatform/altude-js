@@ -7,9 +7,10 @@ and optional Gas Station sponsorship. This package is in development and is
 ## Integration
 
 `AltudeWallet` works headlessly or with the framework-independent managed UI.
-Use `createBrowserWalletAuth` for Altude-managed broker authentication. Configure
-only the client-safe API key and API base URL: the SDK discovers enabled methods
-from the backend and keeps email/SMS identifier and code entry in the wallet UI.
+Use `createBrowserWalletAuth` for Altude-managed broker authentication. Provide a
+client-safe API key and API base URL, plus the key's `AppId` if you verified
+its origin in the dashboard. The SDK discovers enabled methods from the backend
+and keeps email/SMS identifier and code entry in the wallet UI.
 Social login opens a popup through the broker's fixed callback.
 The managed UI uses six numeric code inputs with automatic verification when
 complete, paste/autofill support, and keyboard navigation.
@@ -30,7 +31,8 @@ import { AltudeWallet, createBrowserWalletAuth, mountWalletUI } from '@altude/wa
 
 const apiKey = import.meta.env.VITE_ALTUDE_API_KEY
 const apiBaseUrl = 'https://api.altude.so'
-const broker = await createBrowserWalletAuth({ apiKey, apiBaseUrl })
+const appId = import.meta.env.VITE_ALTUDE_APP_ID // AppId from the dashboard, e.g. '-17.42'
+const broker = await createBrowserWalletAuth({ apiKey, apiBaseUrl, appId })
 const wallet = new AltudeWallet({
   apiKey,
   apiBaseUrl,
@@ -64,11 +66,16 @@ protections from the managed UI; applications should provide an alternative.
 
 ### Browser broker deployment and protocol
 
-The browser broker API must be deployed before using this adapter. Each app's
-exact website origins must be enrolled by an operator through
-`BrowserWallet:Applications:<AppId>:AllowedOrigins`; a publishable API key cannot
-self-enroll a website. HTTPS is required in production. Development loopback
-origins require explicit backend enrollment and
+The browser broker API must be deployed before using this adapter. Verify the
+app's exact website origin for its API key in the Altude dashboard. Pass the
+returned `AppId` as `appId`: it is the public `TenantId.ApiKeyId` identifier
+(which can have a negative tenant, for example `-17.42`), not an API key or an
+authorization credential. The server verifies that it matches the supplied API
+key, and the SDK rejects a different `AppId` in the configuration response
+before sign-in. Omit `appId` only for existing deployment-managed origins
+configured through `BrowserWallet:Applications:<AppId>:AllowedOrigins`.
+HTTPS is required in production. Development loopback origins require explicit
+backend enrollment and
 `BrowserWallet:AllowDevelopmentLoopback=true` in Development.
 `localhost` and `127.0.0.1`, schemes, and ports are distinct origins. No callback
 URL for each consumer website is registered in Auth0, and no Auth0 Management API
@@ -85,8 +92,26 @@ and provider tokens remain backend-only. Auth0 Actions must be compatible with
 this dedicated client; the browser broker does not put API keys in Auth0 URLs.
 This is separate from changing a SPA's application type to bypass Auth0 restrictions.
 
-All browser requests use `X-API-Key`, the browser-supplied `Origin`, no cookies,
-and no automatic redirect following or grant retries:
+Browser broker requests use `X-API-Key`, the browser-supplied `Origin`, no cookies,
+and no automatic redirect following or grant retries. When configured, the SDK
+sends `?appId=…` on each request below and on broker session restore and sign-out
+(`/api/EmbeddedWallet/session` and `/api/EmbeddedWallet/signout`). It does not
+add the identifier to Auth0 or callback URLs.
+
+If an origin is revoked, the broker rejects scoped restore and sign-out from
+that origin. The SDK locks the wallet and keeps an unconfirmed sign-out pending;
+it does not retry without the App ID or erase the local signing key. Retry from
+the original origin if approval is restored. Otherwise contact the application
+operator. On a fresh page, call `clearExpiredBrowserWalletRevocation` with the
+same `apiBaseUrl`, dashboard `appId`, and `sessionTokenStore` **before** calling
+`createBrowserWalletAuth`. It only removes an expired pending revocation from
+that store, without a network request or proof of remote revocation. It does
+not allow sign-in from a revoked origin. For older broker sessions without stored expiry,
+the first sign-out attempt starts a conservative 30-day window (the server's
+maximum broker session lifetime). The pending token is never usable to restore
+or sign. Retain the original browser data to keep the wallet key.
+
+Broker endpoints:
 
 | Endpoint under `/api/browser-wallet` | Request / response |
 | --- | --- |

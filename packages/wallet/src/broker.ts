@@ -1,10 +1,13 @@
 import { randomBytes, toArrayBuffer } from './crypto.js'
 import { AltudeWalletError } from './errors.js'
-import type { OtpChannel, WalletAuthProvider, WalletIdentityToken } from './types.js'
+import { browserSessionScope, isExpiredBrowserRevocation } from './storage.js'
+import type { OtpChannel, SessionTokenStore, WalletAuthProvider, WalletIdentityToken } from './types.js'
 
 export interface BrowserWalletAuthOptions {
   apiKey: string
   apiBaseUrl: string
+  /** Public TenantId.ApiKeyId from the Altude dashboard for this API key. */
+  appId?: string
   fetch?: typeof fetch
 }
 
@@ -28,6 +31,22 @@ interface OtpAttempt extends Attempt {
 const PATH = '/api/browser-wallet'
 const POPUP_TIMEOUT = 120_000
 
+/** Discards an expired, pending browser revocation locally. Does not contact the broker or touch wallet keys. */
+export async function clearExpiredBrowserWalletRevocation(options: {
+  apiBaseUrl: string
+  appId: string
+  sessionTokenStore: SessionTokenStore
+}): Promise<void> {
+  const appId = normalizeAppId(options.appId)
+  const deployment = secureUrl(options.apiBaseUrl).toString().replace(/\/$/, '')
+  const scope = browserSessionScope(deployment, appId)
+  await options.sessionTokenStore.update(scope, (record) =>
+    isExpiredBrowserRevocation(record) && record.appId === appId
+      ? { status: 'empty', revision: record.revision + 1 }
+      : record,
+  )
+}
+
 /** Uses the Altude confidential browser broker; Auth0 credentials remain server-side. */
 export async function createBrowserWalletAuth(
   options: BrowserWalletAuthOptions,
@@ -36,6 +55,8 @@ export async function createBrowserWalletAuth(
   if (!apiKey) throw new AltudeWalletError('CONFIGURATION', 'An Altude API key is required.')
   const baseUrl = secureUrl(options.apiBaseUrl)
   const requestUrl = baseUrl.toString().replace(/\/$/, '')
+  const requestedAppId = options.appId === undefined ? undefined : normalizeAppId(options.appId)
+  const appQuery = requestedAppId === undefined ? '' : `?appId=${encodeURIComponent(requestedAppId)}`
   const fetchImpl = options.fetch ?? globalThis.fetch
   if (typeof fetchImpl !== 'function') {
     throw new AltudeWalletError(
@@ -49,7 +70,7 @@ export async function createBrowserWalletAuth(
   const request = async (path: string, body?: Record<string, unknown>) => {
     let response: Response
     try {
-      response = await fetchImpl(`${requestUrl}${PATH}${path}`, {
+      response = await fetchImpl(`${requestUrl}${PATH}${path}${appQuery}`, {
         method: body ? 'POST' : 'GET',
         headers: {
           Accept: 'application/json',
@@ -115,9 +136,15 @@ export async function createBrowserWalletAuth(
     !isStringArray(providers)
   )
     throw invalidResponse()
+  const appId = config['AppId']
+  if (requestedAppId !== undefined && appId !== requestedAppId) {
+    throw new AltudeWalletError(
+      'INVALID_RESPONSE',
+      'The browser broker returned an AppId that does not match the configured appId.',
+    )
+  }
   const socialProviders = Object.freeze([...new Set(providers)])
   const enabled = { email: config['EmailOtp'], sms: config['SmsOtp'] }
-  const appId = requiredString(config, 'AppId')
 
   const exclusive = async <T>(operation: () => Promise<T>): Promise<T> => {
     if (busy)
@@ -156,7 +183,11 @@ export async function createBrowserWalletAuth(
   return {
     socialProviders,
     auth: {
-      browserBroker: { appId, walletAccessVersion: 1 },
+      browserBroker: {
+        appId,
+        walletAccessVersion: 1,
+        ...(requestedAppId === undefined ? {} : { sendAppId: true }),
+      },
       supportsOtpChannel: (channel) => enabled[channel],
       startOtp: (channel, identifier) =>
         exclusive(async () => {
@@ -342,6 +373,31 @@ function normalizeIdentifier(channel: OtpChannel, identifier: string): string {
     )
   }
   return value
+}
+
+function normalizeAppId(value: string): string {
+  const appId = typeof value === 'string' ? value.trim() : ''
+  const [tenant, key] = appId.split('.', 2)
+  const tenantId = Number(tenant)
+  const apiKeyId = Number(key)
+  // Match the API's canonical nonzero tenant and positive key IDs.
+  const maxId = 2 ** 31 - 1
+  if (
+    !Number.isInteger(tenantId) ||
+    tenantId === 0 ||
+    tenantId < -maxId - 1 ||
+    tenantId > maxId ||
+    !Number.isInteger(apiKeyId) ||
+    apiKeyId <= 0 ||
+    apiKeyId > maxId ||
+    `${String(tenantId)}.${String(apiKeyId)}` !== appId
+  ) {
+    throw new AltudeWalletError(
+      'CONFIGURATION',
+      'appId must be the canonical TenantId.ApiKeyId from the Altude dashboard.',
+    )
+  }
+  return appId
 }
 
 function secureUrl(value: string, allowQuery = false): URL {

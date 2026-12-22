@@ -1,4 +1,10 @@
-import { AltudeWallet, createBrowserWalletAuth, mountWalletUI } from '@altude/wallet'
+import {
+  AltudeWallet,
+  BrowserSessionTokenStore,
+  clearExpiredBrowserWalletRevocation,
+  createBrowserWalletAuth,
+  mountWalletUI,
+} from '@altude/wallet'
 import { createDemoWallet } from './mock'
 import './styles.css'
 
@@ -14,19 +20,20 @@ const modeDescription = requireElement<HTMLElement>('#mode-description')
 const liveSettings = requireElement<HTMLElement>('#live-settings')
 const apiKeyInput = requireElement<HTMLInputElement>('#api-key')
 const apiUrlInput = requireElement<HTMLInputElement>('#api-url')
+const appIdInput = requireElement<HTMLInputElement>('#app-id')
 const button = requireElement<HTMLButtonElement>('#wallet-form button')
 const status = requireElement<HTMLElement>('#status')
 
 let configuredKey: string | undefined
 let configuredUrl: string | undefined
+let configuredAppId: string | undefined
 let configuredMode: string | undefined
 let openWallet: (() => void) | undefined
 
 function updateMode(): void {
   const live = modeInput.value === 'live'
   liveSettings.hidden = !live
-  apiKeyInput.disabled = !live
-  apiUrlInput.disabled = !live
+  updateFormAvailability()
   modeDescription.textContent = live
     ? 'Live mode: approved actions may submit real transactions.'
     : 'Mock mode: simulated only. OTP: 246810. No live requests.'
@@ -42,6 +49,7 @@ form.addEventListener('submit', async (event) => {
   const mode = modeInput.value
   const apiKey = apiKeyInput.value.trim()
   const apiBaseUrl = apiUrlInput.value.trim().replace(/\/+$/, '')
+  const appId = appIdInput.value.trim() || undefined
   if (mode === 'live' && !apiKey) {
     status.textContent = 'Enter a client-safe API key.'
     return
@@ -50,13 +58,18 @@ form.addEventListener('submit', async (event) => {
   button.disabled = true
   apiKeyInput.disabled = true
   apiUrlInput.disabled = true
+  appIdInput.disabled = true
   modeInput.disabled = true
   status.textContent = ''
   try {
-    if (!openWallet || configuredMode !== mode || (mode === 'live' && (configuredKey !== apiKey || configuredUrl !== apiBaseUrl))) {
-      const broker = mode === 'live' ? await createBrowserWalletAuth({ apiKey, apiBaseUrl }) : undefined
-      const wallet = broker
-        ? new AltudeWallet({ apiKey, apiBaseUrl, auth: broker.auth })
+    if (
+      !openWallet || configuredMode !== mode ||
+      (mode === 'live' && (configuredKey !== apiKey || configuredUrl !== apiBaseUrl || configuredAppId !== appId))
+    ) {
+      const live = mode === 'live' ? await openLiveWallet(apiKey, apiBaseUrl, appId) : undefined
+      const broker = live?.broker
+      const wallet = live
+        ? live.wallet
         : createDemoWallet('fixture-only', 'https://wallet-api.demo.invalid', [])
       const walletUi = broker ? await wallet.getWalletUiConfiguration() : null
       openWallet = () => {
@@ -110,6 +123,7 @@ form.addEventListener('submit', async (event) => {
       }
       configuredKey = apiKey
       configuredUrl = apiBaseUrl
+      configuredAppId = appId
       configuredMode = mode
     }
     openWallet()
@@ -121,8 +135,18 @@ form.addEventListener('submit', async (event) => {
   }
 })
 
+async function openLiveWallet(apiKey: string, apiBaseUrl: string, appId: string | undefined) {
+  const sessionTokenStore = new BrowserSessionTokenStore()
+  if (appId !== undefined) {
+    await clearExpiredBrowserWalletRevocation({ apiBaseUrl, appId, sessionTokenStore })
+  }
+  const broker = await createBrowserWalletAuth({ apiKey, apiBaseUrl, ...(appId === undefined ? {} : { appId }) })
+  return { broker, wallet: new AltudeWallet({ apiKey, apiBaseUrl, auth: broker.auth, sessionTokenStore }) }
+}
+
 function updateFormAvailability(): void {
   const live = modeInput.value === 'live'
   apiKeyInput.disabled = !live
   apiUrlInput.disabled = !live
+  appIdInput.disabled = !live
 }

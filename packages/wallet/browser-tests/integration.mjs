@@ -936,9 +936,9 @@ async function runCompletenessAcceptance(browser, origin) {
   await testIdentityAndPresentations(page)
   await testStaleRestore(page)
   await testConnectBeforeRestore(page)
-  await testRealRelayCancellation(page)
+  await testRealProvisioningRetryCancellation(page)
   await testRealRelayLock(page)
-  await testRealRelayClusterChange(page)
+  await testRealRelayAuthFailure(page)
   await testIframeSources(page, origin)
   await testLegacySocialOutcomes(page)
   await page.close()
@@ -1171,7 +1171,7 @@ async function testStaleRestore(page) {
   assert.equal(verifyEd25519(result.final.address, Buffer.from('restore race winner'), Buffer.from(result.signature)), true)
 }
 
-async function testRealRelayCancellation(page) {
+async function testRealProvisioningRetryCancellation(page) {
   let relayCount = 0
   let configCount = 0
   let reachedRefresh
@@ -1195,22 +1195,25 @@ async function testRealRelayCancellation(page) {
         Token: 'synthetic-rpc-token', TokenExpiration: null, RpcEnvironment: 'devnet',
         SolanaClusterId: 7,
       }) })
-    } else if (path.toLowerCase() === '/api/transaction/send/cluster-bound') {
+    } else if (path.toLowerCase() === '/api/account/create/cluster-bound') {
       relayCount++
       assert.equal(request.method(), 'POST')
-      assert.equal(request.postDataJSON().ExpectedSolanaClusterId, 7)
-      assert.ok(Object.values(request.postDataJSON()).some((value) => typeof value === 'string' && value.length > 40), 'real facade must relay a signed transaction')
+      const body = request.postDataJSON()
+      assert.equal(body.ExpectedSolanaClusterId, 7)
+      assert.equal(typeof body.signedTransaction, 'string')
+      assert.ok(Buffer.from(body.signedTransaction, 'base64').length > 100, 'real facade must relay signed provisioning')
       await route.fulfill({ status: 401, headers: cors, body: 'expired synthetic authorization' })
     } else throw new Error(`Unexpected relay request ${path}`)
   })
   await page.route('https://rpc-acceptance.example.test/**', async (route) => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors })
     const body = route.request().postDataJSON()
-    assert.equal(body.method, 'getLatestBlockhash')
+    assert.ok(['getLatestBlockhash', 'getAccountInfo'].includes(body.method))
     assert.equal(route.request().headers().authorization, 'Bearer synthetic-rpc-token')
     await route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({
       jsonrpc: '2.0', id: body.id,
-      result: { context: { slot: 1 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 100 } },
+      result: { context: { slot: 1 }, value: body.method === 'getAccountInfo'
+        ? null : { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 100 } },
     }) })
   })
   try {
@@ -1231,12 +1234,11 @@ async function testRealRelayCancellation(page) {
       await wallet.connect({ identityKey: 'real-relay-identity', accessToken: 'synthetic' })
       window.realRelayWallet = wallet
       wallet.onEvent((event) => {
-        if (event.type === 'transaction:confirmation')
-          window.realRelayApproval = wallet.approveTransaction(event.id).then(() => 'submitted', (error) => error.code)
+        if (event.type === 'provisioning:confirmation')
+          window.realRelayApproval = wallet.approveProvisioning(event.id).then(() => 'submitted', (error) => error.code)
       })
-      window.realRelayOutcome = wallet.requestTransaction({
-        kind: 'sol-transfer', recipient: 'Vote111111111111111111111111111111111111111', amount: 1,
-      }).then(() => 'submitted', (error) => { window.realRelayError = error.message; return error.code })
+      window.realRelayOutcome = wallet.createAccount(['So11111111111111111111111111111111111111112'])
+        .then(() => 'submitted', (error) => { window.realRelayError = error.message; return error.code })
     })
     await Promise.race([refreshReached, page.waitForFunction(() => window.realRelayError, null, { timeout: 15_000 }).then(async () => { throw new Error(`Real relay failed: ${await page.evaluate(() => window.realRelayError)}`) })])
     await page.evaluate(() => window.realRelayWallet.signOut())
@@ -1244,7 +1246,7 @@ async function testRealRelayCancellation(page) {
     assert.equal(await page.evaluate(() => window.realRelayOutcome), 'RELAY_SUBMISSION_UNCERTAIN')
     assert.equal(await page.evaluate(() => window.realRelayApproval), 'RELAY_SUBMISSION_UNCERTAIN')
     assert.equal(relayCount, 1, 'sign-out during refresh must prevent the authenticated retry')
-    assert.ok(configCount >= 2, 'real dispatcher must refresh configuration after relay 401')
+    assert.ok(configCount >= 2, 'provisioning dispatcher must refresh configuration after relay 401')
   } finally {
     releaseRefresh()
     await page.unroute('https://relay-acceptance.example.test/**')
@@ -1256,7 +1258,8 @@ async function testRealRelayLock(page) {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }
   for (const operation of ['transfer', 'provision']) {
     for (const [phase, cancellation] of [
-      ['dispatch', 'lock'], ['dispatch', 'reject'], ['dispatch', 'signout'], ['retry', 'lock'],
+      ['dispatch', 'lock'], ['dispatch', 'reject'], ['dispatch', 'signout'],
+      ...(operation === 'provision' ? [['retry', 'lock']] : []),
     ]) {
       let relayCount = 0
       let reachedRefresh
@@ -1382,7 +1385,7 @@ async function testRealRelayLock(page) {
   }
 }
 
-async function testRealRelayClusterChange(page) {
+async function testRealRelayAuthFailure(page) {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }
   for (const operation of ['transfer', 'provision']) {
     let relayCount = 0
@@ -1464,14 +1467,21 @@ async function testRealRelayClusterChange(page) {
       }, { operation, base })
       assert.equal(evidence.confirmedNetwork, 'devnet')
       assert.equal(evidence.confirmedCluster, 7)
-      assert.equal(evidence.outcome.code, 'RPC_ERROR')
-      assert.equal(evidence.approval.code, 'RPC_ERROR')
-      assert.match(evidence.outcome.message, /approved Altude cluster/i)
-      assert.equal(relayCount, 1, `${operation}: no retry after a same-network cluster remap`)
-      assert.equal(configClusters.at(-1), 8)
+      assert.equal(relayCount, 1, `${operation}: the signed payload must be posted only once`)
       assert.ok(configClusters.includes(7))
       assert.ok(rpcMethods.includes('getLatestBlockhash'))
-      if (operation === 'provision') assert.ok(rpcMethods.includes('getAccountInfo'))
+      if (operation === 'transfer') {
+        assert.equal(evidence.outcome.code, 'RELAY_ERROR')
+        assert.equal(evidence.approval.code, 'RELAY_ERROR')
+        assert.match(evidence.outcome.message, /relay returned 401/i)
+        assert.ok(!configClusters.includes(8), 'a transfer 401 must not refresh configuration')
+      } else {
+        assert.equal(evidence.outcome.code, 'RPC_ERROR')
+        assert.equal(evidence.approval.code, 'RPC_ERROR')
+        assert.match(evidence.outcome.message, /approved Altude cluster/i)
+        assert.equal(configClusters.at(-1), 8)
+        assert.ok(rpcMethods.includes('getAccountInfo'))
+      }
     } finally {
       await page.unroute(`${base}/**`)
       await page.unroute(`${rpc}/**`)

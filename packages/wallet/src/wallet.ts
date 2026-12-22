@@ -6,9 +6,9 @@ import type {
 } from '@altude/gasstation'
 import { AltudeWalletError } from './errors.js'
 import { assertPublicKey, toArrayBuffer } from './crypto.js'
-import { BrowserWalletConflictError, EmbeddedWalletApi } from './api.js'
+import { BrowserWalletConflictError, EmbeddedWalletApi, MAX_BROKER_SESSION_MS } from './api.js'
 import type { BrowserWalletAccess } from './api.js'
-import { MemorySessionTokenStore } from './storage.js'
+import { browserSessionScope, isExpiredBrowserRevocation, MemorySessionTokenStore } from './storage.js'
 import { WalletVault } from './vault.js'
 import { BrowserPasskeyAdapter } from './passkeys.js'
 import type {
@@ -118,12 +118,17 @@ export class AltudeWallet {
     this.#auth = config.auth
     this.#passkeys = config.passkeys ?? new BrowserPasskeyAdapter()
     this.#crypto = config.crypto ?? globalThis.crypto
-    this.#api = new EmbeddedWalletApi(config.apiKey, config.apiBaseUrl, config.fetch)
+    const app = config.auth.browserBroker
+    this.#api = new EmbeddedWalletApi(
+      config.apiKey,
+      config.apiBaseUrl,
+      config.fetch,
+      app?.sendAppId ? app.appId : undefined,
+    )
     this.#sessionTokens = config.sessionTokenStore ?? new MemorySessionTokenStore()
     const deployment = new URL(config.apiBaseUrl).toString().replace(/\/$/, '')
-    const app = config.auth.browserBroker
     this.#sessionScope = app
-      ? Promise.resolve(JSON.stringify([deployment, 'broker', app.appId]))
+      ? Promise.resolve(browserSessionScope(deployment, app.appId))
       : this.#crypto.subtle
           .digest('SHA-256', new TextEncoder().encode(config.apiKey))
           .then((digest) => JSON.stringify([deployment, 'api-key', base64(new Uint8Array(digest))]))
@@ -690,7 +695,7 @@ export class AltudeWallet {
       await this.#vault.associateServerUser(localIdentity, result.userId)
       current()
       this.#emit({ type: 'setup:progress', stage: 'finishing' })
-      const sessionId = await this.#publishSession(generation, previous, result.token, result.appId)
+      const sessionId = await this.#publishSession(generation, previous, result.token, result)
       current()
       this.#replaceActive({
         mode: 'embedded',
@@ -1109,13 +1114,21 @@ export class AltudeWallet {
           // A tombstone invalidates login exchanges already in flight, even when no session existed.
           return { status: 'empty', revision: (current?.revision ?? 0) + 1 }
         }
-        if (current.status === 'revocation-only') return current
-        return { ...current, status: 'revocation-only', revision: current.revision + 1 }
+        if (current.status === 'revocation-only' && (!current.appId || current.expiresAtMs !== undefined))
+          return current
+        // Older broker records did not store expiry. Start a conservative upper bound once.
+        const expiresAtMs = current.expiresAtMs ?? (current.appId ? Date.now() + MAX_BROKER_SESSION_MS : undefined)
+        return {
+          ...current,
+          status: 'revocation-only',
+          revision: current.revision + 1,
+          ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+        }
       })
       if (!this.#isCurrentLifecycle(generation)) return
       if (pending?.status === 'revocation-only' && (!targetSession || pending.sessionId === targetSession)) {
         this.#revocationSessionId = pending.sessionId
-        await this.#api.signOut(pending.token)
+        if (!isExpiredBrowserRevocation(pending)) await this.#api.signOut(pending.token)
         await this.#updateSession(generation, (current) =>
           current?.status === 'revocation-only' && current.sessionId === pending.sessionId
             ? { status: 'empty', revision: current.revision + 1 }
@@ -1655,7 +1668,15 @@ export class AltudeWallet {
   }
 
   #readSessionRecord(generation: number): Promise<SessionTokenRecord | undefined> {
-    return this.#withSessionStore(generation, (scope) => this.#sessionTokens.get(scope))
+    return this.#withSessionStore(generation, async (scope) => {
+      const record = await this.#sessionTokens.get(scope)
+      if (!isExpiredBrowserRevocation(record)) return record
+      return this.#sessionTokens.update(scope, (current) =>
+        this.#isCurrentLifecycle(generation) && isExpiredBrowserRevocation(current)
+          ? { status: 'empty', revision: current.revision + 1 }
+          : current,
+      )
+    })
   }
 
   #updateSession(
@@ -1705,12 +1726,15 @@ export class AltudeWallet {
     generation: number,
     previous: SessionTokenRecord | undefined,
     token: string,
-    appId?: string,
+    broker?: { appId: string; expiresAtMs: number },
   ): Promise<string> {
     const sessionId = this.#newId()
     const record = await this.#updateSession(generation, (current) =>
       current?.revision === previous?.revision && current?.status !== 'revocation-only'
-        ? { status: 'active', token, sessionId, revision: (current?.revision ?? 0) + 1, ...(appId ? { appId } : {}) }
+        ? {
+            status: 'active', token, sessionId, revision: (current?.revision ?? 0) + 1,
+            ...(broker && { appId: broker.appId, expiresAtMs: broker.expiresAtMs }),
+          }
         : current,
     )
     if (!this.#isCurrentLifecycle(generation)) return sessionId
