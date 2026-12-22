@@ -66,9 +66,9 @@ describe('Kora transport', () => {
 
   it('does not type a setup as an extended payout or a merchant order as a route authorization', () => {
     expectTypeOf<{ order_id: string; expires_at: number; signature: string; version: 2; purpose: 'setup' }>()
-      .not.toMatchTypeOf<KoraPayoutOrder>()
+      .not.toExtend<KoraPayoutOrder>()
     expectTypeOf<Omit<typeof metisSubmit, 'params'> & { params: typeof metisSubmit.params & { payout_order: typeof payoutOrder } }>()
-      .not.toMatchTypeOf<KoraServerRequest>()
+      .not.toExtend<KoraServerRequest>()
   })
 
   it('does not send the API key to a legacy base URL supplied at runtime', async () => {
