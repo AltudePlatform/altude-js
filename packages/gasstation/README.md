@@ -83,9 +83,10 @@ and a non-empty signature; a malformed success response is uncertain.
 
 ## Lazorkit and Kora
 
-Use `AltudeKoraClient` on your server with a Devnet API key enrolled for
-Lazorkit sponsorship. The browser SDK still handles passkeys and constructs
-the JSON-RPC requests. Authenticate your relay route before forwarding them.
+Use `AltudeKoraClient` on your server with an Altude API key eligible for Gas
+Station sponsorship. The key selects the Solana cluster. The browser SDK still
+handles passkeys and constructs the JSON-RPC requests. Authenticate your relay
+route before forwarding them.
 The SDK sends requests to `https://api.altude.so/api/kora`; there is no base URL to configure.
 
 ```ts
@@ -99,10 +100,133 @@ export function forwardKora(body: unknown, signal: AbortSignal) {
 }
 ```
 
-The client returns a `Response` without consuming its body or retrying. Keep
-the HTTP status and JSON-RPC error data (including a transaction signature,
-if present). If a send's outcome is uncertain, check Devnet before trying
-again. Do not send your Altude API key to the browser.
+The client returns a `Response` without consuming its body or retrying. Check
+both the HTTP status and the JSON-RPC body, and preserve error data, including
+any transaction signature. If a submission's outcome is uncertain, check its
+status on the selected cluster before deciding what to do. Do not send your
+Altude API key to the browser.
+
+`isKoraRequest` accepts only ordinary browser relay requests (`getPayerSigner`,
+`getBlockhash`, and `signAndSendTransaction` without a route ticket or payout
+order). Construct privileged requests on your server after authenticating the
+caller and enforcing your application policy. Do not forward arbitrary browser
+JSON as a `KoraServerRequest`.
+
+### Metis route preview and submission
+
+```ts
+import type { KoraMetisBuildParams, KoraMetisRouteParams } from '@altude/gasstation'
+
+function previewSwap(params: KoraMetisBuildParams) {
+  return kora.request({ jsonrpc: '2.0', id: 'preview-1', method: 'buildMetisSwap', params })
+}
+
+function validatePreview(params: KoraMetisRouteParams) {
+  return kora.request({ jsonrpc: '2.0', id: 'validate-1', method: 'validateMetisSwapRoute', params })
+}
+
+function submitApprovedSwap(params: KoraMetisRouteParams) {
+  return kora.request({ jsonrpc: '2.0', id: 'swap-1', method: 'signAndSendTransaction', params })
+}
+```
+
+For preview, supply `wallet` (the LazorKit wallet PDA), `input_mint`,
+`output_mint`, `amount` as a decimal base-unit string, `slippage_bps`, and
+`max_accounts`. Omit `transaction_version` for Solana v1 or pass `0` for
+Solana v0. Pass `lazorkit_program` to select the wallet's on-chain program;
+omission selects LazorKit Protocol v2, and Protocol v1 requires separate
+API-key opt-in. You can also request `direct_only`, a paired
+`platform_fee_bps` and `fee_account`, or (Protocol v1 in Solana v0 only)
+`reimbursement_amount` as a decimal USDC base-unit string.
+
+Build the transaction from the returned instructions and, for v0, lookup
+tables. Validate using the same API key, `lazorkit_program`, and
+`route_ticket`, with `transaction` set to the unsigned transaction in Base64.
+Preview and validation both return `sponsorship_enabled: false`; matching a
+route does not approve signing or fees. Submit only after the user approves
+with their passkey and when the operator has enabled Metis sponsorship.
+Use the same route ticket and program with the passkey-approved transaction
+(the Altude payer slot remains unsigned). Do not include payer registration.
+
+### Merchant payout and deposit setup
+
+```ts
+import type { KoraPayoutOrder } from '@altude/gasstation'
+
+function submitMerchantOrder(transaction: string, payout_order: KoraPayoutOrder) {
+  return kora.request({
+    jsonrpc: '2.0', id: payout_order.order_id, method: 'signAndSendTransaction',
+    params: { transaction, payout_order },
+  })
+}
+```
+
+Pass the passkey-approved transaction in Base64. Use `payout_order` with
+`order_id`, `expires_at` (Unix seconds), and `signature` (the merchant's
+standard padded Base64 signature). For an existing-account payout with no
+rent reimbursement, omit both `version` and `purpose`. For a payout with
+account creation or rent reimbursement, add `version: 2`. For standalone
+deposit setup, add `purpose: 'setup'` and omit `version`. The merchant signs
+separate authorizations for setup and payout; wait for setup confirmation
+before building a payout that uses the new account. Do not send a
+`route_ticket` with a payout order.
+
+### What the merchant signs
+
+Sign the following exact ASCII text with your merchant Ed25519 key. Use LF
+between lines and no trailing LF. Use canonical Base58 addresses and base-10
+integers without grouping. Use the Altude catalog cluster ID, not the cluster
+name. An order ID is case-sensitive, unique per tenant and cluster, and uses
+1–128 ASCII letters, digits, periods, underscores, or hyphens. The authorization
+can expire at most 15 minutes in the future.
+
+```text
+Altude Kora Payout Order v1
+TenantId: {tenant_id}
+ClusterId: {catalog_cluster_id}
+OrderId: {order_id}
+Vault: {lazorkit_vault_address}
+DepositTokenAccount: {payout_usdc_token_account}
+FeeTokenAccount: {merchant_usdc_fee_token_account}
+AmountBaseUnits: {payout_amount_in_usdc_base_units}
+ExpiresAtUnixSeconds: {expires_at}
+```
+
+For v2, replace the first line with `Altude Kora Payout Order v2` and insert
+these lines before `ExpiresAtUnixSeconds`:
+
+```text
+DepositAtaOwner: {deposit_owner_or_-}
+FeeAtaOwner: {fee_owner_or_-}
+RentReimbursementBaseUnits: {rent_reimbursement_or_0}
+```
+
+Use `-` for an account the transaction does not create. Payouts debit the
+vault's classic SPL USDC account in order: payout, application fee (amount
+multiplied by 0.5%, rounded down, and nonzero), then any authorized reimbursement.
+Present all amounts and the total debit before passkey approval. Do not reuse a
+payout order ID across order versions.
+
+For separate deposit setup, sign this message instead:
+
+```text
+Altude Kora Payout Setup v1
+TenantId: {tenant_id}
+ClusterId: {catalog_cluster_id}
+OrderId: {order_id}
+Vault: {lazorkit_vault_address}
+DepositOwner: {payout_deposit_owner}
+DepositTokenAccount: {payout_usdc_token_account}
+ExpiresAtUnixSeconds: {expires_at}
+```
+
+The setup transaction contains one vault-funded idempotent create for the
+canonical classic SPL USDC deposit ATA, with no transfer. Setup and payout can
+share the same order ID but each needs its own signature.
+
+Your server holds the private key. Give Altude only the public key and the
+merchant USDC fee token account. These helpers do not create merchant
+signatures or enable sponsorship. Payouts require an operator-enabled budget.
 
 ## What's included
 
