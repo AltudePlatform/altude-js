@@ -2,4 +2,4 @@
 "@altude/gasstation": minor
 ---
 
-Support merchant-signed Kora payout envelopes in the server client. Use the API key to select the tenant and cluster instead of supplying Altude IDs in the signed order. Legacy payout and setup requests are unchanged.
+Use merchant-signed Kora envelopes for payouts and standalone deposit setup, including payouts with vault-funded account creation or rent reimbursement. The API key selects the tenant and cluster; no Altude IDs go in the signed payload.
