@@ -45,18 +45,35 @@ export type KoraPayoutOrder = {
   expires_at: number
   /** Merchant authorization signature as standard padded Base64. */
   signature: string
+  alg?: never
+  keyId?: never
+  payload?: never
 } & (
   | { version?: never; purpose?: never }
   | { version: 2; purpose?: never }
   | { version?: never; purpose: 'setup' }
 )
 
+/** Merchant-signed payout order. The API key selects the tenant and cluster. */
+export type KoraSignedPayoutEnvelope = {
+  alg: 'Ed25519'
+  keyId: string
+  /** Unpadded Base64url of the exact signed UTF-8 JSON bytes. */
+  payload: string
+  /** Detached Ed25519 signature as unpadded Base64url. */
+  signature: string
+  order_id?: never
+  expires_at?: never
+  version?: never
+  purpose?: never
+}
+
 /** Requests constructed by a trusted server, not accepted by the browser proxy guard. */
 export type KoraServerRequest = KoraRequest | (KoraEnvelope & { id: string | number | null } & (
   | { method: 'buildMetisSwap'; params: KoraMetisBuildParams }
   | { method: 'validateMetisSwapRoute'; params: KoraMetisRouteParams }
   | { method: 'signAndSendTransaction'; params: KoraTransactionParams & KoraMetisRouteParams & { payout_order?: never } }
-  | { method: 'signAndSendTransaction'; params: KoraTransactionParams & { payout_order: KoraPayoutOrder; route_ticket?: never } }
+  | { method: 'signAndSendTransaction'; params: KoraTransactionParams & { payout_order: KoraPayoutOrder | KoraSignedPayoutEnvelope; route_ticket?: never } }
 ))
 
 /** Validate parsed browser JSON before forwarding it with a server credential. */

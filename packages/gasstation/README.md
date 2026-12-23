@@ -150,6 +150,32 @@ Use the same route ticket and program with the passkey-approved transaction
 
 ### Merchant payout and deposit setup
 
+For a two-transfer Mainnet payout, the merchant backend can submit a
+`KoraSignedPayoutEnvelope` without supplying Altude tenant or cluster IDs:
+
+```ts
+import type { KoraSignedPayoutEnvelope } from '@altude/gasstation'
+
+function submitSignedPayout(transaction: string, orderId: string, payout_order: KoraSignedPayoutEnvelope) {
+  return kora.request({
+    jsonrpc: '2.0', id: orderId, method: 'signAndSendTransaction',
+    params: { transaction, payout_order },
+  })
+}
+```
+
+Send `{ alg: 'Ed25519', keyId, payload, signature }` with the passkey-approved
+Base64 transaction. The payload is unpadded Base64url of the exact signed UTF-8
+JSON bytes. Include `v: 1`, `network: 'solana:mainnet'`, `orderId`, `owner` (the
+vault), `mint` (Mainnet USDC), `transfers` (one `payout` and one `fee`, each with
+an exact token account `destination` and base-unit decimal string `amount`),
+`issuedAt`, and `expiresAt` (Unix seconds, at most 10 minutes apart). Encode the
+detached signature as unpadded Base64url. The API key determines the tenant and
+cluster, and `keyId` selects a configured merchant key within that scope.
+
+Use the legacy format for standalone setup, vault-funded ATA creation, or
+rent reimbursement:
+
 ```ts
 import type { KoraPayoutOrder } from '@altude/gasstation'
 

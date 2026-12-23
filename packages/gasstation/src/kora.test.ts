@@ -33,6 +33,12 @@ const payoutV2 = {
 const payoutSetup = {
   ...send, id: 'setup-1', params: { transaction: send.params.transaction, payout_order: { ...payoutOrder, purpose: 'setup' } },
 } satisfies KoraServerRequest
+const signedPayout = {
+  ...send, id: 'signed-payout-1', params: {
+    transaction: send.params.transaction,
+    payout_order: { alg: 'Ed25519', keyId: 'merchant-key', payload: 'eyJ2IjoxfQ', signature: 'c2ln' },
+  },
+} satisfies KoraServerRequest
 
 function transport(fetch: typeof globalThis.fetch, apiKey = 'server-test-key') {
   return new AltudeKoraClient({ apiKey, fetch })
@@ -53,7 +59,7 @@ describe('Kora transport', () => {
     await expect(response.json()).resolves.toEqual(envelope)
   })
 
-  it.each([metisBuild, metisBuildV0, metisValidate, metisSubmit, payoutV1, payoutV2, payoutSetup])(
+  it.each([metisBuild, metisBuildV0, metisValidate, metisSubmit, payoutV1, payoutV2, payoutSetup, signedPayout])(
     'forwards trusted server request $id without converting a disabled feature into success', async request => {
       const disabled = { jsonrpc: '2.0', id: request.id, error: { code: -32006, message: 'Feature disabled' } }
       const upstream = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(disabled)))
@@ -69,6 +75,9 @@ describe('Kora transport', () => {
       .not.toExtend<KoraPayoutOrder>()
     expectTypeOf<Omit<typeof metisSubmit, 'params'> & { params: typeof metisSubmit.params & { payout_order: typeof payoutOrder } }>()
       .not.toExtend<KoraServerRequest>()
+    expectTypeOf<Omit<typeof signedPayout, 'params'> & { params: {
+      transaction: string; payout_order: typeof signedPayout.params.payout_order & { order_id: string; expires_at: number }
+    } }>().not.toExtend<KoraServerRequest>()
   })
 
   it('does not send the API key to a legacy base URL supplied at runtime', async () => {
@@ -79,7 +88,7 @@ describe('Kora transport', () => {
     expect(upstream.mock.calls[0]?.[0]).toBe('https://api.altude.so/api/kora')
   })
 
-  it.each([send, metisSubmit, payoutV1, payoutV2, payoutSetup])('does not retry a lost response for $id', async request => {
+  it.each([send, metisSubmit, payoutV1, payoutV2, payoutSetup, signedPayout])('does not retry a lost response for $id', async request => {
     const upstream = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('connection lost'))
     await expect(transport(upstream).request(request)).rejects.toMatchObject({ code: 'RELAY_SUBMISSION_UNCERTAIN' })
     expect(upstream).toHaveBeenCalledTimes(1)
@@ -106,7 +115,7 @@ describe('Kora request guard', () => {
     expect(isKoraRequest({ jsonrpc: '2.0', method: 'getBlockhash' })).toBe(true)
   })
 
-  it.each([metisBuild, metisValidate, metisSubmit, payoutV1, payoutV2, payoutSetup])(
+  it.each([metisBuild, metisValidate, metisSubmit, payoutV1, payoutV2, payoutSetup, signedPayout])(
     'does not forward trusted server request $id from the browser', request => {
       expect(isKoraRequest(request)).toBe(false)
     },

@@ -35,4 +35,5 @@ export type {
   KoraPayoutOrder,
   KoraRequest,
   KoraServerRequest,
+  KoraSignedPayoutEnvelope,
 } from './kora.js'
