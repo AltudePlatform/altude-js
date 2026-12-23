@@ -170,8 +170,14 @@ JSON bytes. Include `v: 1`, `network: 'solana:mainnet'`, `orderId`, `owner` (the
 vault), `mint` (Mainnet USDC), `transfers` (one `payout` and one `fee`, each with
 an exact token account `destination` and base-unit decimal string `amount`),
 `issuedAt`, and `expiresAt` (Unix seconds, at most 10 minutes apart). Encode the
-detached signature as unpadded Base64url. The API key determines the tenant and
-cluster, and `keyId` selects a configured merchant key within that scope.
+detached signature as unpadded Base64url. The amount and destination of each
+signed transfer must match the transaction. The fee must be nonzero and equal
+to the payout amount in USDC base units divided by 200, rounded down (0.5%).
+
+Register your merchant public key with Altude under `keyId`. The API key
+selects the tenant and cluster, and `keyId` selects the public key within that
+scope. Specify the fee token account in the signed `fee` transfer; no separate
+fee-account configuration is needed for envelopes.
 
 Use the legacy format for standalone setup, vault-funded ATA creation, or
 rent reimbursement:
@@ -197,7 +203,7 @@ separate authorizations for setup and payout; wait for setup confirmation
 before building a payout that uses the new account. Do not send a
 `route_ticket` with a payout order.
 
-### What the merchant signs
+### What the merchant signs for legacy orders
 
 Sign the following exact ASCII text with your merchant Ed25519 key. Use LF
 between lines and no trailing LF. Use canonical Base58 addresses and base-10
@@ -250,9 +256,10 @@ The setup transaction contains one vault-funded idempotent create for the
 canonical classic SPL USDC deposit ATA, with no transfer. Setup and payout can
 share the same order ID but each needs its own signature.
 
-Your server holds the private key. Give Altude only the public key and the
-merchant USDC fee token account. These helpers do not create merchant
-signatures or enable sponsorship. Payouts require an operator-enabled budget.
+For legacy orders, register both the merchant public key and the merchant USDC
+fee token account with Altude. For either format, keep the private key on your
+server. The SDK does not create merchant signatures or enable sponsorship.
+Payouts require an operator-enabled budget.
 
 ## What's included
 
