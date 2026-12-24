@@ -32,7 +32,7 @@ export type {
   AltudeKoraClientOptions,
   KoraMetisBuildParams,
   KoraMetisRouteParams,
-  KoraPayoutOrder,
   KoraRequest,
   KoraServerRequest,
+  KoraSignedPayoutEnvelope,
 } from './kora.js'
