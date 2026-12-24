@@ -1,5 +1,13 @@
 # wallet-infrastructure-demo
 
+## 0.1.7
+
+### Patch Changes
+
+- Updated dependencies [fd34e25]
+  - @altude/gasstation@3.2.0
+  - @altude/wallet@0.1.0
+
 ## 0.1.6
 
 ### Patch Changes
